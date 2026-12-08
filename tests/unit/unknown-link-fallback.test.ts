@@ -127,6 +127,7 @@ describe("scrapeUnknownWebPage — OG fallback", () => {
 
   test("falls back to the page title as a mix when no extraction key is configured", async () => {
     delete process.env.MISTRAL_API_KEY;
+    delete process.env.AI_API_KEY;
     const fetchSpy = spyOn(globalThis, "fetch").mockResolvedValueOnce(
       htmlResponse(radioEpisodePage("Late Night Jazz Session - Example Radio", "Example Radio")),
     );
@@ -231,6 +232,7 @@ describe("scrapeUnknownWebPage — OG fallback", () => {
 
   test("rejects a titleless music page with the no-key reason", async () => {
     delete process.env.MISTRAL_API_KEY;
+    delete process.env.AI_API_KEY;
     spyOn(globalThis, "fetch").mockResolvedValueOnce(
       htmlResponse(radioEpisodePage("Example Radio", "Example Radio")),
     );
@@ -410,6 +412,7 @@ describe("scrapeUrl — a Worldwide FM radio episode", () => {
 
   test("adds the episode as a mix with its artwork and Mixcloud player, even with no extraction key", async () => {
     delete process.env.MISTRAL_API_KEY;
+    delete process.env.AI_API_KEY;
     spyOn(globalThis, "fetch").mockResolvedValueOnce(htmlResponse(fixture));
 
     const result = await scrapeUrl(url, "unknown");

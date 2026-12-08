@@ -149,6 +149,7 @@ describe("extractReleaseCandidatesFromWebText — failure taxonomy", () => {
 
   test("reports no-key without calling the service", async () => {
     delete process.env.MISTRAL_API_KEY;
+    delete process.env.AI_API_KEY;
     const fetchSpy = spyOn(globalThis, "fetch");
 
     const result = await extractReleaseCandidatesFromWebText(url, pageText);
