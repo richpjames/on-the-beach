@@ -89,7 +89,13 @@ export const NO_SOURCE_CAPABILITIES: SourceCapabilities = {
 // Database entities
 export interface Source extends SourceCapabilities {
   id: number;
-  name: SourceName;
+  /**
+   * A modelled source's `SourceName`, or a hostname source's registrable label
+   * ("stereogum") for a site we don't model — see `domain/host-source.ts`. The
+   * closed `SourceName` union stays the adapters' classification vocabulary;
+   * storage is wider than it.
+   */
+  name: string;
   display_name: string;
   url_pattern: string | null;
   created_at: string;
@@ -154,7 +160,8 @@ export interface MusicLink {
 export interface MusicItemFull extends MusicItem {
   artist_name: string | null;
   primary_url: string | null;
-  primary_source: SourceName | null;
+  /** `SourceName` for a modelled source, a hostname label otherwise — see `Source.name`. */
+  primary_source: string | null;
   primary_link_metadata: string | null;
   stacks: Array<{ id: number; name: string }>;
   links: MusicItemLink[];
@@ -319,6 +326,16 @@ export interface LookupReleaseResult {
   artworkUrl?: string;
 }
 
+/**
+ * A store link captured off a roundup entry — somewhere the record can be
+ * heard or bought. `source` is the modelled source's name, or null for a host
+ * we don't model (the link is still worth keeping; it just carries no source).
+ */
+export interface StoreLink {
+  url: string;
+  source: SourceName | null;
+}
+
 export interface LinkReleaseCandidate {
   candidateId: string;
   artist?: string;
@@ -329,6 +346,12 @@ export interface LinkReleaseCandidate {
   isPrimary?: boolean;
   /** The release's own page, when the link that was added merely listed it. */
   url?: string;
+  /** The entry's own cover art — never the listing page's banner. */
+  artworkUrl?: string;
+  /** The entry's rank in the list, where the page numbered it. */
+  rank?: number;
+  /** Already in the library — premarked "In your list", still selectable. */
+  inLibrary?: boolean;
 }
 
 export interface RecognizeResult {
