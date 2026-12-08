@@ -836,7 +836,15 @@
     }
 
     if (data.sourceLink) {
-      push("primary", data.sourceLink.href, data.sourceLink.label, data.sourceLink.source);
+      // The stored source may be a hostname label ("stereogum") rather than a
+      // modelled service — classify it the way secondary links are, so the mark
+      // stays generic while the label (computed server-side) says the site.
+      push(
+        "primary",
+        data.sourceLink.href,
+        data.sourceLink.label,
+        linkService(data.sourceLink.href, data.sourceLink.source),
+      );
     }
     if (lookupLink && !lookupIsPlayableAppleMusic) {
       push("lookup", lookupLink.url, lookupLink.label, linkService(lookupLink.url));

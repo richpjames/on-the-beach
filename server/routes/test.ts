@@ -17,12 +17,16 @@ import {
   sources,
 } from "../../adapters/db/schema";
 import { recordLinkSource, setLinkSourceRank } from "../../app/notes-enrichment";
+import { clearScrapeCache } from "../../app/scrape-cache";
 import { RATING_KEYS } from "../../app/settings";
 import { normalize } from "../../domain/text";
 
 export const testRoutes = new Hono();
 
 testRoutes.post("/reset", async (c) => {
+  // The scrape cache is per-spec state too: a cached roundup from an earlier
+  // test would serve its candidates (and skip the fetch) in the next one.
+  clearScrapeCache();
   // Truncate in dependency order (respecting foreign keys)
   await db.delete(musicItemStacks);
   await db.delete(stackParents);
