@@ -14,7 +14,7 @@ import {
   type OgData,
   type ScrapedMetadata,
 } from "./html-metadata";
-import { fetchPageHtml, MAX_HEAD_BYTES, MAX_BODY_BYTES } from "./fetch-page";
+import { fetchPageHtml, MAX_HEAD_BYTES } from "./fetch-page";
 import {
   extractPageLinks,
   extractReleaseCandidatesFromWebText,
@@ -23,6 +23,7 @@ import {
   type ExtractedReleaseCandidate,
   type LinkExtractionFailure,
 } from "./link-extractor";
+import { extractRoundup, fetchRoundupHtml, listicleMetadata } from "./roundup-extractor";
 import { containsMixcloudPlayer, extractMixcloudEmbedUrl } from "../mixcloud";
 
 export class UnsupportedMusicLinkError extends Error {
@@ -212,15 +213,21 @@ function extractionFailureMessage(failure?: LinkExtractionFailure): string {
  * A Mixcloud player on the page is kept as embed metadata either way — and is
  * itself proof the page is about music, even when the text says nothing the
  * vocabulary check recognises.
+ *
+ * A page that parses as a roundup/listicle — discrete release-headed entries
+ * with scoped editorial prose — short-circuits all of that: every entry is a
+ * candidate, the listing URL stays primary, and the prose, art, rank and store
+ * links come straight off the markup (see `roundup-extractor.ts`). The fetch
+ * reads far enough to reach a list (1.5 MB, whole body, 20 s) because a list
+ * can sit a third of a megabyte into the document.
  */
 export async function scrapeUnknownWebPage(
   url: string,
-  timeoutMs: number,
+  // The list-reading budget is the roundup fetch's own (20 s) — a caller's
+  // shorter metadata budget must not cut the fetch off before the list.
+  _timeoutMs: number,
 ): Promise<ScrapedMetadata | null> {
-  const html = await fetchPageHtml(url, timeoutMs, {
-    maxBytes: MAX_BODY_BYTES,
-    stopAt: "</body>",
-  });
+  const html = await fetchRoundupHtml(url);
   if (html === null) return null;
 
   const og = parseOgTags(html);
@@ -231,6 +238,15 @@ export async function scrapeUnknownWebPage(
     // merely mentions one Mixcloud show link in passing is not.
     if (!signal.isMusicRelated && !containsMixcloudPlayer(html)) {
       throw new UnsupportedMusicLinkError("Link does not appear to be music-related");
+    }
+
+    const roundup = await extractRoundup(html, url);
+    if (roundup.listicle) {
+      const result = listicleMetadata(roundup.entries, og, url);
+      if (mixcloudUrl) {
+        result.embedMetadata = { mixcloud_url: mixcloudUrl };
+      }
+      return result;
     }
 
     let releases: ExtractedReleaseCandidate[] = [];

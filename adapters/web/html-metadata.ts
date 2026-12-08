@@ -40,6 +40,14 @@ export interface ScrapedMetadata {
   priceCents?: number;
   currency?: string;
   canonicalUrl?: string;
+  /**
+   * The page parsed as a roundup/listicle: discrete release-headed entries with
+   * scoped editorial prose. In this mode the listing URL stays primary and each
+   * entry's store links are secondary — see `roundup-extractor.ts`.
+   */
+  listicle?: boolean;
+  /** The site's own name for itself (`og:site_name`) — names a hostname source's display label. */
+  siteName?: string;
 }
 
 export function parseOgTags(html: string): OgData {

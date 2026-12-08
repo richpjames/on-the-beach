@@ -3,6 +3,11 @@
  * two places: the OG title ("{Artist}: {Album} Album Review | Pitchfork") and
  * a JSON-LD Review record naming the reviewed MusicRelease directly. JSON-LD
  * wins where the two disagree — it is structured, not pattern-matched.
+ *
+ * Every other path on the site is a story: a best-of list parses as a roundup
+ * (every entry a candidate), a story naming one release is that release's
+ * item, and a story naming none is filed as a mix under its own title — the
+ * way radio episodes are.
  */
 import {
   extractImageFromJsonLdValue,
@@ -18,6 +23,13 @@ import {
   type ScrapedMetadata,
 } from "../web/html-metadata";
 import { fetchPageHtml, MAX_HEAD_BYTES } from "../web/fetch-page";
+import { ogFallbackCandidate } from "../web/index";
+import {
+  extractRoundup,
+  fetchRoundupHtml,
+  listicleMetadata,
+  roundupCandidate,
+} from "../web/roundup-extractor";
 
 // Pitchfork og:title is "{Artist}: {Album} Album Review | Pitchfork".
 // For multi-artist reviews it's "{Artist1} / {Artist2}: {Album} ...".
@@ -104,7 +116,7 @@ export function parsePitchforkJsonLd(html: string): ScrapedMetadata {
 }
 
 /** Scrape a Pitchfork review: OG title and JSON-LD Review, merged. */
-export async function scrapePitchfork(
+async function scrapePitchforkReview(
   url: string,
   timeoutMs: number,
 ): Promise<ScrapedMetadata | null> {
@@ -121,4 +133,66 @@ export async function scrapePitchfork(
     itemType: ogResult.itemType ?? "album",
   };
   return hasScrapedMetadata(merged) ? merged : null;
+}
+
+/**
+ * Scrape a Pitchfork story — anything that isn't an album review. A best-of
+ * list reads as a roundup: every entry a candidate, the story URL primary.
+ * A story naming exactly one release is that release's item (story URL still
+ * primary — the article is what was shared). A story naming none — or entries
+ * without editorial prose — degrades to the OG fallback: the article itself,
+ * filed as a mix.
+ */
+async function scrapePitchforkStory(url: string): Promise<ScrapedMetadata | null> {
+  const html = await fetchRoundupHtml(url);
+  if (html === null) return null;
+
+  const og = parseOgTags(html);
+  const { entries, listicle } = await extractRoundup(html, url);
+
+  if (listicle) return listicleMetadata(entries, og, url);
+
+  if (entries.length === 1) {
+    const entry = entries[0]!;
+    return {
+      potentialArtist: entry.artist,
+      potentialTitle: entry.title,
+      itemType: entry.itemType,
+      imageUrl: entry.artworkUrl ?? og.ogImage,
+      releases: [roundupCandidate(entry, 0)],
+      pageTitle: og.ogTitle || og.title,
+      siteName: og.ogSiteName,
+    };
+  }
+
+  const fallback = ogFallbackCandidate(og);
+  if (!fallback) return null;
+  return {
+    potentialTitle: fallback.title,
+    itemType: "mix",
+    imageUrl: og.ogImage,
+    releases: [fallback],
+    pageTitle: og.ogTitle || og.title,
+    siteName: og.ogSiteName,
+  };
+}
+
+/**
+ * Scrape any Pitchfork URL: album reviews keep the head-only OG/JSON-LD
+ * scrape; every other path runs the story scrape.
+ */
+export async function scrapePitchfork(
+  url: string,
+  timeoutMs: number,
+): Promise<ScrapedMetadata | null> {
+  let pathname = "";
+  try {
+    pathname = new URL(url).pathname;
+  } catch {
+    pathname = "";
+  }
+  if (pathname.startsWith("/reviews/albums/")) {
+    return scrapePitchforkReview(url, timeoutMs);
+  }
+  return scrapePitchforkStory(url);
 }

@@ -1,0 +1,422 @@
+import { describe, test, expect, spyOn, mock, afterEach, afterAll } from "bun:test";
+import {
+  extractRoundup,
+  parseRoundupEntry,
+  listicleMetadata,
+  ROUNDUP_FETCH_TIMEOUT_MS,
+} from "../../adapters/web/roundup-extractor";
+import { parseOgTags } from "../../adapters/web/html-metadata";
+
+// The per-entry fallback reads its key at call time, but the whole-page flow
+// this file's imports drag in reads it at module scope — set it here and
+// restore it afterwards so nothing leaks into the next test file.
+const ENV_BEFORE = {
+  MISTRAL_API_KEY: process.env.MISTRAL_API_KEY,
+  OTB_DISABLE_EXTERNAL_LOOKUPS: process.env.OTB_DISABLE_EXTERNAL_LOOKUPS,
+};
+process.env.MISTRAL_API_KEY = "test-key";
+process.env.OTB_DISABLE_EXTERNAL_LOOKUPS = "1";
+
+afterAll(() => {
+  for (const [key, value] of Object.entries(ENV_BEFORE)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+});
+
+afterEach(() => {
+  mock.restore();
+});
+
+const FIXTURE_URL = "https://pitchfork.com/story/the-30-best-electronic-albums-of-2026/";
+
+async function fixtureHtml(): Promise<string> {
+  return Bun.file(
+    new URL("../fixtures/pitchfork-best-electronic-2026.html", import.meta.url),
+  ).text();
+}
+
+/** The shape `@mistralai/mistralai` expects back from chat.complete. */
+function mockChatCompletionResponse(content: string): Response {
+  return new Response(
+    JSON.stringify({
+      id: "cmpl_test_1",
+      object: "chat.completion",
+      created: 1,
+      model: "mistral-small-latest",
+      usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+      choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content } }],
+    }),
+    { headers: { "content-type": "application/json" } },
+  );
+}
+
+describe("extractRoundup — the captured Pitchfork list, deterministic", () => {
+  test("parses all 30 entries with zero LLM calls, in article order", async () => {
+    const fetchSpy = spyOn(globalThis, "fetch");
+    const { entries, listicle } = await extractRoundup(await fixtureHtml(), FIXTURE_URL);
+
+    expect(listicle).toBe(true);
+    expect(entries).toHaveLength(30);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(entries.map((entry) => entry.rank)).toEqual(
+      Array.from({ length: 30 }, (_, i) => 30 - i),
+    );
+    expect(entries[0]!.artist).toBe("Four Tet");
+    expect(entries[29]!.artist).toBe("Carmen Villain");
+    expect(entries[29]!.title).toBe("Memoria");
+  });
+
+  test("the glyph title is stored verbatim — colons inside it survive the split", async () => {
+    const { entries } = await extractRoundup(await fixtureHtml(), FIXTURE_URL);
+    const fourTet = entries[0]!;
+    expect(fourTet.artist).toBe("Four Tet");
+    // The title is the heading after the FIRST colon, glyphs and all.
+    expect(fourTet.title.startsWith("ʅ")).toBe(true);
+    expect(fourTet.title).toContain(":");
+    expect(fourTet.itemType).toBe("album");
+  });
+
+  test("structural cues: VA compilation, explicit EP, prose-named mixes", async () => {
+    const { entries } = await extractRoundup(await fixtureHtml(), FIXTURE_URL);
+    const byArtist = new Map(entries.map((entry) => [entry.artist, entry]));
+
+    expect(byArtist.get("Various Artists")!.itemType).toBe("compilation");
+    expect(byArtist.get("Various Artists")!.title).toBe("Mzansi Bass Curated by Shannen SP");
+    expect(byArtist.get("The Field")!.title).toBe("Now You Exist EP");
+    expect(byArtist.get("The Field")!.itemType).toBe("ep");
+    // DJ-Kicks and Life are mixes because their prose says so — no series list.
+    expect(byArtist.get("Djrum")!.itemType).toBe("mix");
+    expect(byArtist.get("Traumprinz")!.itemType).toBe("mix");
+    expect(byArtist.get("Boards of Canada")!.itemType).toBe("album");
+  });
+
+  test("slash credits and self-titled entries are kept as printed", async () => {
+    const { entries } = await extractRoundup(await fixtureHtml(), FIXTURE_URL);
+    const byArtist = new Map(entries.map((entry) => [entry.artist, entry]));
+
+    expect(byArtist.get("username / Marsh crane")!.title).toBe("OVERTIME");
+    expect(byArtist.get("Saint Abdullah / Eomac")!.title).toBe("When the Sandbox Has No Edge");
+    const sisters = byArtist.get("Alchemical Sisters")!;
+    expect(sisters.title).toBe("Alchemical Sisters");
+  });
+
+  test("prose is verbatim, scoped to the entry — captions and Listen/Buy excluded", async () => {
+    const { entries } = await extractRoundup(await fixtureHtml(), FIXTURE_URL);
+    const carmen = entries[29]!;
+    expect(carmen.description).toBe(
+      "Since her 2013 debut album, an unusually atmospheric stab at indie rock, Carmen Villain has tilted her ear toward sounds lurking in the shadows. The Oslo musician’s pursuit of the ethereal has taken her through the outskirts of dream pop, trip-hop, ambient, and even experimental techno. But this year’s Memoria feels like the first time all of her instincts and interests have converged. The album is the fullest expression of her musical vision yet, where new-age flutes meet hollowed-out dub, and beatless soundscaping crystallizes into fractal rhythms. For all the ground it covers, the whole thing is held together by its abiding sense of mystery, beckoning you ever deeper into its recesses.",
+    );
+    expect(carmen.description).not.toContain("Listen");
+    expect(carmen.description).not.toContain("Smalltown Supersound");
+  });
+
+  test("artwork is the entry figure's largest srcset candidate — never the OG banner", async () => {
+    const html = await fixtureHtml();
+    const { entries } = await extractRoundup(html, FIXTURE_URL);
+    const carmen = entries[29]!;
+    expect(carmen.artworkUrl).toBe(
+      "https://media.pitchfork.com/photos/6a4be596c4273483fabf1d05/master/w_1600,c_limit/Carmen-Villain-Memoria.jpg",
+    );
+    const og = parseOgTags(html);
+    for (const entry of entries) {
+      expect(entry.artworkUrl).toBeTruthy();
+      expect(entry.artworkUrl).not.toBe(og.ogImage);
+    }
+  });
+
+  test("the label comes from the entry caption", async () => {
+    const { entries } = await extractRoundup(await fixtureHtml(), FIXTURE_URL);
+    const byArtist = new Map(entries.map((entry) => [entry.artist, entry]));
+    expect(byArtist.get("Carmen Villain")!.label).toBe("Smalltown Supersound");
+    expect(byArtist.get("Four Tet")!.label).toBe("Self-released");
+    expect(byArtist.get("Djrum")!.label).toBe("!K7");
+  });
+
+  test("every store link is captured, classified, and stripped of tracking", async () => {
+    const { entries } = await extractRoundup(await fixtureHtml(), FIXTURE_URL);
+    const carmen = entries[29]!;
+    expect(carmen.storeLinks).toEqual([
+      {
+        url: "https://music.amazon.com/albums/B0H6H1ZX1H?marketplaceId=ATVPDKIKX0DER&musicTerritory=US",
+        source: null,
+      },
+      { url: "https://music.apple.com/us/album/memoria/6783470771", source: "apple_music" },
+      { url: "https://carmenvillain.bandcamp.com/album/memoria", source: "bandcamp" },
+      { url: "https://www.roughtrade.com/en-us/product/carmen-villain/memoria-1", source: null },
+      { url: "https://open.spotify.com/album/3ft2ciSLYU5tmxZGDVuBv3", source: "spotify" },
+      { url: "https://tidal.com/album/536002349/u", source: "tidal" },
+    ]);
+    // Traumprinz's entry offers Bandcamp alone — one link is still every link.
+    const traumprinz = entries.find((entry) => entry.artist === "Traumprinz")!;
+    expect(traumprinz.storeLinks).toHaveLength(1);
+    expect(traumprinz.storeLinks[0]!.source).toBe("bandcamp");
+  });
+
+  test("listicleMetadata: listing URL primary, page-level year and genre, no banner", async () => {
+    const html = await fixtureHtml();
+    const { entries } = await extractRoundup(html, FIXTURE_URL);
+    const metadata = listicleMetadata(entries, parseOgTags(html), FIXTURE_URL);
+
+    expect(metadata.listicle).toBe(true);
+    expect(metadata.releases).toHaveLength(30);
+    expect(metadata.year).toBe(2026);
+    expect(metadata.genre).toBe("electronic");
+    expect(metadata.siteName).toBe("Pitchfork");
+    expect(metadata.pageTitle).toBe("The 30 Best Electronic Albums of 2026");
+    expect(metadata.canonicalUrl).toBe(FIXTURE_URL);
+    // The OG banner is the list's art, not any entry's — it must not stamp all 30.
+    expect(metadata.imageUrl).toBeUndefined();
+    for (const release of metadata.releases!) {
+      expect(release.url).toBeUndefined();
+      expect(release.isPrimary).toBeUndefined();
+      expect(release.artworkUrl).toBeTruthy();
+      expect(release.description).toBeTruthy();
+    }
+    expect(metadata.releases![0]!.rank).toBe(30);
+    expect(metadata.releases![29]!.rank).toBe(1);
+  });
+});
+
+describe("extractRoundup — structure gates, prose distinguishes", () => {
+  const PAGE = "https://example.com/best-of";
+
+  test("two release-headed entries with scoped prose make a listicle", async () => {
+    const html = `<html><body>
+      <hr/>
+      <h2>Artist One: Album One</h2><p>A brilliant record that reinvents the genre. Truly special.</p>
+      <hr/>
+      <h2>Artist Two: Album Two</h2><p>Another standout release, full of surprises. A joy.</p>
+      <hr/>
+    </body></html>`;
+    const { entries, listicle } = await extractRoundup(html, PAGE);
+    expect(entries).toHaveLength(2);
+    expect(listicle).toBe(true);
+  });
+
+  test("a catalogue of product rows — price lines, no prose — is not a listicle", async () => {
+    const html = `<html><body>
+      <hr/>
+      <h2>Artist One: Album One</h2><p>$12.99 — In stock</p>
+      <hr/>
+      <h2>Artist Two: Album Two</h2><p>$14.99 — Ships Friday</p>
+      <hr/>
+    </body></html>`;
+    const { entries, listicle } = await extractRoundup(html, PAGE);
+    expect(entries).toHaveLength(2);
+    expect(listicle).toBe(false);
+  });
+
+  test("link-only rows carry no prose at all", async () => {
+    const html = `<html><body>
+      <hr/>
+      <h2>Artist One: Album One</h2><p><a href="https://store.example/1">Buy</a></p>
+      <hr/>
+      <h2>Artist Two: Album Two</h2><p><a href="https://store.example/2">Buy</a></p>
+      <hr/>
+    </body></html>`;
+    const { entries, listicle } = await extractRoundup(html, PAGE);
+    expect(entries).toHaveLength(2);
+    expect(entries.every((entry) => entry.description === null)).toBe(true);
+    expect(listicle).toBe(false);
+  });
+
+  test("flowing prose that merely mentions releases produces no entries", async () => {
+    const html = `<html><body>
+      <p>Artist One released Album One in 2020. Then Artist Two put out Album Two. Both were great.</p>
+    </body></html>`;
+    const { entries, listicle } = await extractRoundup(html, PAGE);
+    expect(entries).toHaveLength(0);
+    expect(listicle).toBe(false);
+  });
+
+  test("headings without hr separators still split — the colon structure is the gate", async () => {
+    const html = `<html><body>
+      <h2>Artist One: Album One</h2><p>Prose one. A great record.</p>
+      <h2>Artist Two: Album Two</h2><p>Prose two. Another gem.</p>
+    </body></html>`;
+    const { entries, listicle } = await extractRoundup(html, PAGE);
+    expect(entries).toHaveLength(2);
+    expect(listicle).toBe(true);
+  });
+
+  test("section headings without colons are not release headings", async () => {
+    const html = `<html><body>
+      <h2>Introduction</h2><p>A long essay about the year in music. Many words.</p>
+      <h2>The Winners</h2><p>More essay prose, no discrete entries. Still flowing.</p>
+    </body></html>`;
+    const { entries, listicle } = await extractRoundup(html, PAGE);
+    expect(entries).toHaveLength(0);
+    expect(listicle).toBe(false);
+  });
+});
+
+describe("parseRoundupEntry — links and art details", () => {
+  const PAGE = "https://pitchfork.com/story/best-of/";
+
+  test("an Apple track deep-link reduces to its album; the storefront stays", () => {
+    const segment = `<h2>Artist One: Album One</h2>
+      <p>A great record. Truly special.</p>
+      <p><strong>Listen/Buy: <a href="https://music.apple.com/us/album/album-one/123456?i=789">Apple</a></strong></p>`;
+    const entry = parseRoundupEntry(segment, PAGE)!;
+    expect(entry.storeLinks).toEqual([
+      { url: "https://music.apple.com/us/album/album-one/123456", source: "apple_music" },
+    ]);
+  });
+
+  test("the entry's own content page on the site stays secondary, tracking stripped", () => {
+    const segment = `<h2>Artist One: Album One</h2>
+      <p>A great record. Truly special.</p>
+      <p><a href="https://pitchfork.com/reviews/albums/artist-one-album-one/?utm_source=roundup">Review</a>
+      <a href="https://open.spotify.com/album/abc?si=xyz">Spotify</a></p>`;
+    const entry = parseRoundupEntry(segment, PAGE)!;
+    expect(entry.contentPageUrl).toBe("https://pitchfork.com/reviews/albums/artist-one-album-one/");
+    expect(entry.storeLinks).toEqual([
+      { url: "https://open.spotify.com/album/abc", source: "spotify" },
+    ]);
+  });
+
+  test("duplicate links collapse; the page's own URL is never a store link", () => {
+    const segment = `<h2>Artist One: Album One</h2>
+      <p>A great record. Truly special.</p>
+      <p><a href="https://open.spotify.com/album/abc?si=one">Spotify</a>
+      <a href="https://open.spotify.com/album/abc?si=two">Spotify again</a>
+      <a href="${PAGE}">The list itself</a></p>`;
+    const entry = parseRoundupEntry(segment, PAGE)!;
+    expect(entry.storeLinks).toEqual([
+      { url: "https://open.spotify.com/album/abc", source: "spotify" },
+    ]);
+  });
+
+  test("a figure's srcset picks the largest width; commas in URLs survive", () => {
+    const segment = `<figure>
+      <img src="https://media.example.com/small.jpg"
+        srcset="https://media.example.com/w_120,c_limit/a.jpg 120w, https://media.example.com/w_1600,c_limit/a.jpg 1600w"/>
+      <p>Self-released</p>
+      </figure>
+      <h2>Artist One: Album One</h2><p>A great record. Truly special.</p>`;
+    const entry = parseRoundupEntry(segment, PAGE)!;
+    expect(entry.artworkUrl).toBe("https://media.example.com/w_1600,c_limit/a.jpg");
+    expect(entry.label).toBe("Self-released");
+  });
+
+  test("a rank heading numbers the entry; the heading text keeps the release name", () => {
+    const segment = `<div role="heading" aria-level="3">7.</div>
+      <h2>Artist One: Album One</h2><p>A great record. Truly special.</p>`;
+    const entry = parseRoundupEntry(segment, PAGE)!;
+    expect(entry.rank).toBe(7);
+    expect(entry.title).toBe("Album One");
+  });
+
+  test("a block with no release heading parses to null", () => {
+    expect(parseRoundupEntry("<p>Just some prose about the year.</p>", PAGE)).toBeNull();
+  });
+});
+
+describe("extractRoundup — per-entry Mistral fallback", () => {
+  const PAGE = "https://example.com/best-of";
+
+  /** One parseable entry, one block the split can't read (no heading, real text). */
+  const MIXED_PAGE = `<html><body>
+    <hr/>
+    <h2>Artist One: Album One</h2><p>A brilliant record. Truly special.</p>
+    <hr/>
+    <div class="entry"><p>Artist Two's Album Two is a stunning piece of work, full of wonder and surprise from start to finish.</p></div>
+    <hr/>
+  </body></html>`;
+
+  test("a failed block is recovered by one small call, temperature 0, json_object", async () => {
+    const fetchSpy = spyOn(globalThis, "fetch");
+    fetchSpy.mockResolvedValueOnce(
+      mockChatCompletionResponse(
+        '{"artist":"Artist Two","title":"Album Two","itemType":"album","description":"Artist Two\'s Album Two is a stunning piece of work, full of wonder and surprise."}',
+      ),
+    );
+
+    const { entries, listicle } = await extractRoundup(MIXED_PAGE, PAGE);
+    expect(entries).toHaveLength(2);
+    expect(listicle).toBe(true);
+    expect(entries[1]!.artist).toBe("Artist Two");
+    expect(entries[1]!.title).toBe("Album Two");
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    // The SDK hands fetch a Request object, not (url, init).
+    const request = fetchSpy.mock.calls[0]![0] as Request;
+    const body = JSON.parse(await request.text()) as Record<string, unknown>;
+    expect(body.temperature).toBe(0);
+    expect(body.response_format).toEqual({ type: "json_object" });
+  });
+
+  test("a failed entry degrades alone — the page's other entries still stand", async () => {
+    const fetchSpy = spyOn(globalThis, "fetch");
+    fetchSpy.mockRejectedValueOnce(new Error("provider down"));
+
+    const { entries, listicle } = await extractRoundup(MIXED_PAGE, PAGE);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]!.artist).toBe("Artist One");
+    expect(listicle).toBe(false);
+  });
+
+  test("no key means deterministic-only — no fallback calls", async () => {
+    const keyBefore = process.env.MISTRAL_API_KEY;
+    delete process.env.MISTRAL_API_KEY;
+    try {
+      const fetchSpy = spyOn(globalThis, "fetch");
+      const { entries } = await extractRoundup(MIXED_PAGE, PAGE);
+      expect(entries).toHaveLength(1);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      process.env.MISTRAL_API_KEY = keyBefore;
+    }
+  });
+
+  test("a structureless page costs nothing — the fallback only runs once structure was found", async () => {
+    const fetchSpy = spyOn(globalThis, "fetch");
+    const { entries } = await extractRoundup(
+      "<html><body><p>A flowing essay about the year in music, with no entries at all.</p></body></html>",
+      PAGE,
+    );
+    expect(entries).toHaveLength(0);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  test("fallback calls run concurrency-capped and bounded", async () => {
+    // One readable entry opens the fallback gate; 45 unreadable blocks follow,
+    // and the cap keeps only 40, five at a time.
+    const blocks = Array.from(
+      { length: 45 },
+      (_, i) =>
+        `<div><p>Entry number ${i} is a remarkable record that deserves your attention right now and forever.</p></div>`,
+    ).join("\n<hr/>\n");
+    const html = `<html><body><hr/>
+      <h2>Artist One: Album One</h2><p>A brilliant record. Truly special.</p>
+      <hr/>\n${blocks}\n<hr/></body></html>`;
+
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const fetchSpy = spyOn(globalThis, "fetch");
+    fetchSpy.mockImplementation(async () => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await Promise.resolve();
+      await Promise.resolve();
+      inFlight -= 1;
+      return mockChatCompletionResponse(
+        '{"artist":null,"title":null,"itemType":null,"description":null}',
+      );
+    });
+
+    const { entries } = await extractRoundup(html, PAGE);
+    expect(fetchSpy).toHaveBeenCalledTimes(40);
+    expect(maxInFlight).toBeLessThanOrEqual(5);
+    // Every answer named nothing — only the deterministic entry stands.
+    expect(entries).toHaveLength(1);
+    expect(entries[0]!.artist).toBe("Artist One");
+  });
+});
+
+describe("fetch budget", () => {
+  test("the list-reading budget is 20 seconds", () => {
+    expect(ROUNDUP_FETCH_TIMEOUT_MS).toBe(20_000);
+  });
+});

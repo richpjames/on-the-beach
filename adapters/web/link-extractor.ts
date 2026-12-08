@@ -1,13 +1,20 @@
-import type { ItemType, LinkReleaseCandidate } from "../../domain/types";
+import type { ItemType, LinkReleaseCandidate, StoreLink } from "../../domain/types";
+import { ITEM_TYPE_DEFINITIONS } from "../../domain/item-types";
 import { completeJsonPrompt } from "../ai/complete";
 import { isAiConfigured } from "../ai/config";
 import { decodeHtmlEntities } from "./html-metadata";
 
 const MAX_AI_TEXT_CHARS = 20_000;
 
+/** The item-type vocabulary, defined once in domain, spelled out for the model. */
+const ITEM_TYPE_VOCABULARY = (Object.keys(ITEM_TYPE_DEFINITIONS) as ItemType[])
+  .map((type) => `'${type}' = ${ITEM_TYPE_DEFINITIONS[type]}`)
+  .join("; ");
+
 const WEB_RELEASE_PROMPT =
   "You are extracting music release data from a web page snippet. " +
   "The page may be about a release (album, EP, single, track or compilation), a DJ mix, or a radio show or episode. " +
+  `The itemType vocabulary: ${ITEM_TYPE_VOCABULARY}. ` +
   "Respond with JSON only using this shape: " +
   '{"releases":[{"artist":"string|null","title":"string|null","itemType":"album|ep|single|track|mix|compilation|null","confidence":"number|null","evidence":"string|null","isPrimary":"boolean|null"}]}. ' +
   "Return every distinct music release, mix or show clearly described in the snippet. " +
@@ -27,6 +34,22 @@ export interface ExtractedReleaseCandidate {
   isPrimary?: boolean;
   /** The release's own page, when the scraped page linked to it — see `matchReleaseUrls`. */
   url?: string;
+  /**
+   * The entry's editorial prose, verbatim, scoped to the entry — null when the
+   * page offers none. A sentence merely mentioning a release in flowing prose
+   * is not a description. Only roundup/listicle extraction sets this.
+   */
+  description?: string | null;
+  /** The entry's rank in the list, where the page numbered it. */
+  rank?: number;
+  /** The entry's own figure image — never the listing page's OG banner. */
+  artworkUrl?: string;
+  /** The releasing label, from the entry's caption ("Self-released"). */
+  label?: string;
+  /** Every store link found per entry — somewhere the record can be heard or bought. */
+  storeLinks?: StoreLink[];
+  /** The entry's own review/content page on the listing's site, kept secondary. */
+  contentPageUrl?: string;
 }
 
 function slugifySegment(value: string | undefined): string {
