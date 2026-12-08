@@ -215,6 +215,35 @@ describe("extractReleaseInfo", () => {
     });
   });
 
+  test("a PNG cover reaches anthropic labelled image/png, not the declared jpeg", async () => {
+    // Upload validation only checks base64, so non-JPEG covers reach the scan
+    // path. The seam declares image/jpeg as a fallback, but the SDK sniffs the
+    // bytes and overrides the label — anthropic rejects a mismatched media_type.
+    const PNG_BASE64 =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+    process.env.AI_PROVIDER = "anthropic";
+    process.env.AI_API_KEY = "anthropic-key";
+    process.env.AI_SCAN_MODEL = "claude-test";
+
+    const fetchSpy = spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      mockAnthropicResponse('{"artist":"Burial","title":"Untrue"}'),
+    );
+
+    const result = await extractReleaseInfo(PNG_BASE64);
+    expect(result).toEqual({
+      artist: "Burial",
+      title: "Untrue",
+      artistConfidence: 0,
+      titleConfidence: 0,
+    });
+
+    const content = fetchCall(fetchSpy).body.messages[0].content as Array<Record<string, any>>;
+    expect(content).toContainEqual({
+      type: "image",
+      source: { type: "base64", media_type: "image/png", data: PNG_BASE64 },
+    });
+  });
+
   test("returns null for an unknown provider", async () => {
     process.env.AI_PROVIDER = "not-a-provider";
     const fetchSpy = spyOn(globalThis, "fetch");

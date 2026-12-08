@@ -19,6 +19,9 @@ export async function completeJsonPrompt(
 ): Promise<string | null> {
   const content: UserContent = [];
   if (imageBase64) {
+    // image/jpeg is the fallback label for bytes the SDK can't recognise;
+    // for known formats it sniffs the bytes and overrides the label, so a
+    // PNG cover reaches providers that validate media_type (anthropic) as PNG.
     content.push({ type: "image", image: `data:image/jpeg;base64,${imageBase64}` });
   }
   content.push({ type: "text", text: prompt });
