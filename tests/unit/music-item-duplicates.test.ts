@@ -6,9 +6,9 @@ import { musicItemRoutes } from "../../server/routes/music-items";
 import { db } from "../../adapters/db/index";
 import { musicItems } from "../../adapters/db/schema";
 
-// Same setup as creator-release-links.test.ts: the Mistral client reads its
-// key when this file's imports evaluate, so the env has to be set at module
-// scope, and restored afterwards so it doesn't leak into the next test file.
+// Same setup as creator-release-links.test.ts: the AI extractor reads its
+// key before any test runs, so the env is set at module scope, and restored
+// afterwards so it doesn't leak into the next test file.
 const ENV_BEFORE = {
   MISTRAL_API_KEY: process.env.MISTRAL_API_KEY,
   OTB_DISABLE_EXTERNAL_LOOKUPS: process.env.OTB_DISABLE_EXTERNAL_LOOKUPS,

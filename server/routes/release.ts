@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { extractReleaseInfo, extractReleaseInfoFromWebContext } from "../../adapters/mistral/index";
+import { extractReleaseInfo, extractReleaseInfoFromWebContext } from "../../adapters/ai/index";
 import { getWebContext } from "../../adapters/google-vision/index";
 import { fetchAndSaveCoverArt } from "../../adapters/musicbrainz/cover-art-archive";
 import { createScanEnricher } from "../../app/scan-enricher";

@@ -186,7 +186,7 @@ export function ogFallbackCandidate(og: OgData): ExtractedReleaseCandidate | nul
 function extractionFailureMessage(failure?: LinkExtractionFailure): string {
   switch (failure) {
     case "no-key":
-      return "This server can't read unknown links: no extraction key (MISTRAL_API_KEY) is configured";
+      return "This server can't read unknown links: no extraction key (AI_API_KEY) is configured";
     case "api-error":
       // Raw provider errors can leak internal endpoints or account state to
       // whoever submitted the link — the full detail is already logged

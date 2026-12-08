@@ -246,3 +246,63 @@ describe("extractReleaseCandidatesFromWebText — failure taxonomy", () => {
     ]);
   });
 });
+
+describe("extractReleaseCandidatesFromWebText — provider config", () => {
+  const originalEnv = { ...process.env };
+  const url = "https://example-radio.net/episode/late-night-jazz";
+  const pageText = "Listen back to the late night jazz show. Tracklist below.";
+
+  afterEach(() => {
+    mock.restore();
+    process.env = { ...originalEnv };
+  });
+
+  test("uses the openai-compatible endpoint and link model when configured", async () => {
+    process.env.MISTRAL_API_KEY = "test-key";
+    process.env.AI_PROVIDER = "openai-compatible";
+    process.env.AI_API_KEY = "compatible-key";
+    process.env.AI_BASE_URL = "https://models.example.com/v1";
+    process.env.AI_LINK_MODEL = "qwen-plus";
+    const fetchSpy = spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      mockChatCompletionResponse(
+        '{"releases":[{"artist":"DJ Example","title":"Late Night Jazz","itemType":"mix"}]}',
+      ),
+    );
+
+    const result = await extractReleaseCandidatesFromWebText(url, pageText);
+
+    expect(result.failure).toBeUndefined();
+    expect(result.releases).toHaveLength(1);
+    const [requestUrl, init] = fetchSpy.mock.calls[0] as [string, RequestInit];
+    expect(requestUrl).toBe("https://models.example.com/v1/chat/completions");
+    expect(new Headers(init.headers).get("authorization")).toBe("Bearer compatible-key");
+    expect(JSON.parse(String(init.body)).model).toBe("qwen-plus");
+  });
+
+  test("AI_LINK_MODEL wins over MISTRAL_LINK_MODEL", async () => {
+    process.env.MISTRAL_API_KEY = "test-key";
+    process.env.MISTRAL_LINK_MODEL = "mistral-small-latest";
+    process.env.AI_LINK_MODEL = "mistral-medium-2604";
+    const fetchSpy = spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      mockChatCompletionResponse('{"releases":[]}'),
+    );
+
+    await extractReleaseCandidatesFromWebText(url, pageText);
+
+    const [, init] = fetchSpy.mock.calls[0] as [string, RequestInit];
+    expect(JSON.parse(String(init.body)).model).toBe("mistral-medium-2604");
+  });
+
+  test("reports api-error when openai-compatible has no base URL", async () => {
+    process.env.MISTRAL_API_KEY = "test-key";
+    process.env.AI_PROVIDER = "openai-compatible";
+    delete process.env.AI_BASE_URL;
+    spyOn(console, "error").mockImplementation(() => {});
+    const fetchSpy = spyOn(globalThis, "fetch");
+
+    const result = await extractReleaseCandidatesFromWebText(url, pageText);
+
+    expect(result).toEqual({ releases: [], failure: "api-error" });
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+});

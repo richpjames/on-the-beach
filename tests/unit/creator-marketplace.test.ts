@@ -9,8 +9,8 @@ import { musicLinks } from "../../adapters/db/schema";
 
 // Marketplace listings resolve from the client-captured title, never from a
 // page fetch. The extractor needs a key; the background lookups a fresh item
-// kicks off must stay off the network. Set at module scope because the
-// Mistral client reads its key when this file's imports evaluate.
+// kicks off must stay off the network. Set at module scope so the key is in
+// place before any test runs, whatever order files load in.
 const ENV_BEFORE = {
   MISTRAL_API_KEY: process.env.MISTRAL_API_KEY,
   OTB_DISABLE_EXTERNAL_LOOKUPS: process.env.OTB_DISABLE_EXTERNAL_LOOKUPS,
@@ -34,7 +34,7 @@ afterAll(() => {
   }
 });
 
-/** The shape `@mistralai/mistralai` expects back from chat.complete. */
+/** The OpenAI-style chat completion the AI SDK's Mistral provider reads. */
 function mockChatCompletionResponse(content: string): Response {
   return new Response(
     JSON.stringify({
