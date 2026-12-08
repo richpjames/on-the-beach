@@ -1,8 +1,8 @@
-import { Mistral } from "@mistralai/mistralai";
 import type { ItemType, LinkReleaseCandidate } from "../../domain/types";
+import { completeJsonPrompt } from "../ai/complete";
+import { isAiConfigured } from "../ai/config";
 import { decodeHtmlEntities } from "./html-metadata";
 
-const DEFAULT_LINK_MODEL = "mistral-small-latest";
 const MAX_AI_TEXT_CHARS = 20_000;
 
 const WEB_RELEASE_PROMPT =
@@ -16,11 +16,6 @@ const WEB_RELEASE_PROMPT =
   "Use evidence for a short reason like 'product title', 'headline', or 'release section'. " +
   "If a release is self-titled or has no distinct title, use the artist name as the title. " +
   "Do not invent releases. Return an empty releases array when the snippet is music-related but no concrete release, mix or show can be extracted.";
-
-interface TextChunkLike {
-  type?: unknown;
-  text?: unknown;
-}
 
 export interface ExtractedReleaseCandidate {
   candidateId: string;
@@ -46,31 +41,6 @@ export function buildCandidateId(artist: string | undefined, title: string, inde
   const artistPart = slugifySegment(artist) || "unknown-artist";
   const titlePart = slugifySegment(title) || "unknown-title";
   return `cand-${index + 1}-${artistPart}-${titlePart}`;
-}
-
-function contentToText(content: unknown): string | null {
-  if (typeof content === "string") {
-    return content;
-  }
-
-  if (!Array.isArray(content)) {
-    return null;
-  }
-
-  const text = content
-    .map((chunk): string => {
-      if (!chunk || typeof chunk !== "object") return "";
-      const textChunk = chunk as TextChunkLike;
-      if (textChunk.type !== "text" || typeof textChunk.text !== "string") {
-        return "";
-      }
-      return textChunk.text;
-    })
-    .filter(Boolean)
-    .join("\n")
-    .trim();
-
-  return text.length > 0 ? text : null;
 }
 
 function normalizeNullableString(value: unknown): string | undefined {
@@ -277,8 +247,7 @@ export async function extractReleaseCandidatesFromWebText(
   url: string,
   pageText: string,
 ): Promise<LinkExtractionResult> {
-  const apiKey = process.env.MISTRAL_API_KEY;
-  if (!apiKey) {
+  if (!isAiConfigured()) {
     return { releases: [], failure: "no-key" };
   }
 
@@ -287,37 +256,19 @@ export async function extractReleaseCandidatesFromWebText(
     return { releases: [] };
   }
 
-  const client = new Mistral({ apiKey });
-  const model = process.env.MISTRAL_LINK_MODEL?.trim() || DEFAULT_LINK_MODEL;
-
   try {
-    const response = await client.chat.complete({
-      model,
-      temperature: 0,
-      responseFormat: { type: "json_object" },
-      messages: [
-        {
-          role: "user",
-          content: [
-            {
-              type: "text",
-              text: `${WEB_RELEASE_PROMPT}\n\nURL: ${url}\n\nSnippet:\n${snippet}`,
-            },
-          ],
-        },
-      ],
-    });
-
-    const message = response.choices[0]?.message?.content;
-    const textContent = contentToText(message);
+    const textContent = await completeJsonPrompt(
+      "link",
+      `${WEB_RELEASE_PROMPT}\n\nURL: ${url}\n\nSnippet:\n${snippet}`,
+    );
     if (!textContent) {
-      console.error("[scraper] Mistral link extraction returned no text content");
+      console.error("[scraper] link extraction returned no text content");
       return { releases: [], failure: "bad-response" };
     }
 
     const releases = tryParseReleaseCandidatesJson(textContent);
     if (releases === null) {
-      console.error("[scraper] Mistral link extraction returned unreadable JSON:", textContent);
+      console.error("[scraper] link extraction returned unreadable JSON:", textContent);
       return { releases: [], failure: "bad-response" };
     }
 
@@ -325,7 +276,7 @@ export async function extractReleaseCandidatesFromWebText(
   } catch (err) {
     // The full error stays in the server log; the caller only needs to know
     // the service failed — raw provider errors can carry internal details.
-    console.error("[scraper] Mistral link extraction failed:", err);
+    console.error("[scraper] link extraction failed:", err);
     return { releases: [], failure: "api-error" };
   }
 }

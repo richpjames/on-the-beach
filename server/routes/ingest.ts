@@ -14,7 +14,7 @@ import { isValidUrl } from "../../domain/text";
 import { parseUrl } from "../../adapters/registry";
 import { saveImageFromBase64, validateImageBase64 } from "../uploads";
 import { createScanEnricher } from "../../app/scan-enricher";
-import { extractReleaseInfo, extractReleaseInfoFromWebContext } from "../../adapters/mistral/index";
+import { extractReleaseInfo, extractReleaseInfoFromWebContext } from "../../adapters/ai/index";
 import { getWebContext } from "../../adapters/google-vision/index";
 import { resolveRelease } from "../../app/release-resolver";
 import { db } from "../../adapters/db/index";

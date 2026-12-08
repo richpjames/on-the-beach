@@ -237,7 +237,7 @@ describe("scrapeUnknownWebPage — OG fallback", () => {
 
     await expectUnsupported(
       scrapeUnknownWebPage(url, 5000),
-      "This server can't read unknown links: no extraction key (MISTRAL_API_KEY) is configured",
+      "This server can't read unknown links: no extraction key (AI_API_KEY) is configured",
     );
   });
 

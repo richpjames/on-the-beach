@@ -8,9 +8,9 @@ import { musicItemRoutes } from "../../server/routes/music-items";
 // route's rules — what a hand-set id means for `resolution_status`, what
 // clearing returns the row to, and what is refused.
 
-// Same setup as music-item-duplicates.test.ts: the Mistral client reads its
-// key when this file's imports evaluate, so the env has to be set at module
-// scope, and restored afterwards so it doesn't leak into the next test file.
+// Same setup as music-item-duplicates.test.ts: the AI extractor reads its
+// key before any test runs, so the env is set at module scope, and restored
+// afterwards so it doesn't leak into the next test file.
 // OTB_DISABLE_EXTERNAL_LOOKUPS also keeps the release-group derivation below
 // off the network in tests.
 const ENV_BEFORE = {

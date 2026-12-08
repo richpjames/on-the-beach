@@ -1,9 +1,9 @@
 #!/usr/bin/env bun
 // E2E test for the scanning pipeline.
-// Usage: MISTRAL_API_KEY=... GOOGLE_VISION_API_KEY=... bun run scripts/test-scan-pipeline.ts <image.jpg>
+// Usage: AI_API_KEY=... GOOGLE_VISION_API_KEY=... bun run scripts/test-scan-pipeline.ts <image.jpg>
 
 import { readFileSync } from "node:fs";
-import { extractReleaseInfo, extractReleaseInfoFromWebContext } from "../adapters/mistral/index";
+import { extractReleaseInfo, extractReleaseInfoFromWebContext } from "../adapters/ai/index";
 import { getWebContext } from "../adapters/google-vision/index";
 import { createScanEnricher } from "../app/scan-enricher";
 import { resolveRelease } from "../app/release-resolver";
@@ -16,7 +16,7 @@ if (!imagePath) {
 
 const base64 = readFileSync(imagePath).toString("base64");
 
-console.log("=== First pass (Mistral OCR) ===");
+console.log("=== First pass (AI vision) ===");
 const first = await extractReleaseInfo(base64);
 console.log(first);
 
@@ -26,7 +26,7 @@ if (first && (first.artistConfidence < 0.8 || first.titleConfidence < 0.8)) {
   console.log(ctx);
 
   if (ctx) {
-    console.log("\n=== Second pass (Mistral + web context) ===");
+    console.log("\n=== Second pass (AI + web context) ===");
     const second = await extractReleaseInfoFromWebContext(base64, ctx);
     console.log(second);
   }

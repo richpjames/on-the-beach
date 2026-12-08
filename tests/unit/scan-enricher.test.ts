@@ -34,7 +34,7 @@ describe("createScanEnricher", () => {
     titleConfidence: 0.5,
   };
 
-  test("returns merged result when both Mistral and the resolver succeed (high confidence)", async () => {
+  test("returns merged result when both the scan and the resolver succeed (high confidence)", async () => {
     const mockExtract = mock().mockResolvedValueOnce(highConfidenceResult);
     const mockResolve = mock().mockResolvedValueOnce(outcome({ ids: resolvedIds }));
     const mockGetWebContext = mock();
@@ -147,7 +147,7 @@ describe("createScanEnricher", () => {
     expect(result).toEqual(lowConfidenceResult);
   });
 
-  test("returns Mistral-only result when the resolver finds nothing", async () => {
+  test("returns scan-only result when the resolver finds nothing", async () => {
     const mockExtract = mock().mockResolvedValueOnce(highConfidenceResult);
     const mockResolve = mock().mockResolvedValueOnce(outcome({ status: "absent" }));
     const mockGetWebContext = mock();
@@ -163,7 +163,7 @@ describe("createScanEnricher", () => {
     expect(result).toEqual(highConfidenceResult);
   });
 
-  test("returns Mistral-only result when resolution failed (provider error)", async () => {
+  test("returns scan-only result when resolution failed (provider error)", async () => {
     const warnSpy = spyOn(console, "warn").mockImplementation(() => {});
     const mockExtract = mock().mockResolvedValueOnce(highConfidenceResult);
     const mockResolve = mock().mockResolvedValueOnce(
@@ -187,7 +187,7 @@ describe("createScanEnricher", () => {
     warnSpy.mockRestore();
   });
 
-  test("returns Mistral-only result when the resolver throws", async () => {
+  test("returns scan-only result when the resolver throws", async () => {
     const mockExtract = mock().mockResolvedValueOnce(highConfidenceResult);
     const mockResolve = mock().mockRejectedValueOnce(new Error("timeout"));
     const mockGetWebContext = mock();
@@ -203,7 +203,7 @@ describe("createScanEnricher", () => {
     expect(result).toEqual(highConfidenceResult);
   });
 
-  test("returns null when Mistral returns null (does not call the resolver)", async () => {
+  test("returns null when the scan returns null (does not call the resolver)", async () => {
     const mockExtract = mock().mockResolvedValueOnce(null);
     const mockResolve = mock();
     const mockGetWebContext = mock();

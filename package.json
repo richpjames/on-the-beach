@@ -46,7 +46,10 @@
     "brand:assets": "bash scripts/generate-brand-assets.sh"
   },
   "dependencies": {
-    "@mistralai/mistralai": "^1.14.1",
+    "@ai-sdk/anthropic": "^4.0.115",
+    "@ai-sdk/mistral": "^4.0.95",
+    "@ai-sdk/openai-compatible": "^3.0.100",
+    "ai": "^7.1.1",
     "case": "^1.6.3",
     "drizzle-orm": "^0.45.1",
     "hono": "^4.12.5",
@@ -58,6 +61,7 @@
     "@capacitor/cli": "^6",
     "@capacitor/core": "^6",
     "@capacitor/ios": "^6",
+    "@mistralai/mistralai": "^1.14.1",
     "@playwright/test": "^1.58.2",
     "@stryker-mutator/core": "^10.1.1",
     "@sveltejs/adapter-node": "^5.5.7",

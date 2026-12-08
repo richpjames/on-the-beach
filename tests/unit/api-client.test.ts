@@ -104,7 +104,7 @@ describe("ApiClient.createMusicItem", () => {
       new Response(
         JSON.stringify({
           error:
-            "This server can't read unknown links: no extraction key (MISTRAL_API_KEY) is configured",
+            "This server can't read unknown links: no extraction key (AI_API_KEY) is configured",
         }),
         {
           status: 400,
@@ -118,7 +118,7 @@ describe("ApiClient.createMusicItem", () => {
     await expect(
       client.createMusicItem({ url: "https://www.worldwidefm.net/episode/some-show" }),
     ).rejects.toThrow(
-      "This server can't read unknown links: no extraction key (MISTRAL_API_KEY) is configured",
+      "This server can't read unknown links: no extraction key (AI_API_KEY) is configured",
     );
   });
 

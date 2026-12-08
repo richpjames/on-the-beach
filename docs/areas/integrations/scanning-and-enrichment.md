@@ -8,13 +8,13 @@
 - Known sources such as Bandcamp can expose extra embed metadata.
 - `adapters/soundcloud.ts` holds the SoundCloud playback knowledge: the resource urn (`soundcloud:tracks:123`) lifted from the hydra state in a page's body, and the widget URL built from it. SoundCloud's widget refuses permalinks and only plays api.soundcloud.com resources, so the urn is stored on the link at scrape time, like Bandcamp's `album_id`.
 - Bandcamp states a release date in the credits under the tracklist — "released 14 March 2024" for a record that's out, "releases 14 March 2026" for a pre-order. `parseBandcampReleaseDate` reads it (falling back to `TralbumData`'s GMT timestamp for layouts that don't render the credits) and it lands on `ScrapedMetadata.releaseDate`, which dates the item and — when the day is still to come — schedules it. `sourceNamesReleaseDate` says which sources are worth fetching for a date alone.
-- Unsupported pages can still be processed through text extraction when Mistral-backed release extraction is available.
+- Unsupported pages can still be processed through text extraction when AI-backed release extraction is available (`AI_API_KEY`, or the legacy `MISTRAL_API_KEY`).
 - A page naming several releases is a listing (a Mixcloud profile, a label catalogue, a round-up), and links to each of them. `matchReleaseUrls` (`adapters/web/link-extractor.ts`) pairs each extracted release with the page's own link to it, matching on the anchor's text and the link's slug, so an item picked off the listing links to its own release page and is filed under that page's source. A release the page links no page for keeps the listing URL.
 
 ## Cover scanning
 
-- `adapters/mistral.ts` sends cover images to Mistral.
-- OCR models use the OCR API path; other models use chat completions with an image input.
+- `adapters/ai/cover-scan.ts` sends cover images to the configured model over the Vercel AI SDK. Mistral is the default; `AI_PROVIDER` switches to any OpenAI-compatible endpoint (Qwen/DashScope, OpenRouter, …) or an Anthropic-protocol gateway, with `AI_SCAN_MODEL` naming the model.
+- The same adapter's `completeJsonPrompt` seam answers the web adapter's link extraction (`AI_LINK_MODEL`), so both features share one provider config.
 - `domain/scan-parser.ts` normalizes the JSON returned by the model.
 
 ## Release enrichment

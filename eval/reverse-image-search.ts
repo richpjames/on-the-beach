@@ -1,6 +1,10 @@
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { resolve, dirname } from "node:path";
-import { extractReleaseInfo, extractReleaseInfoFromWebContext } from "../adapters/mistral/index";
+import {
+  extractReleaseInfo,
+  extractReleaseInfoFromWebContext,
+  isAiConfigured,
+} from "../adapters/ai/index";
 import { getWebContext } from "../adapters/google-vision/index";
 import { scoreResult } from "./scoring";
 import type { EvalManifest, EvalCase } from "./types";
@@ -84,8 +88,8 @@ function sleep(ms: number): Promise<void> {
 
 async function main() {
   // Check required env vars
-  if (!process.env.MISTRAL_API_KEY) {
-    console.error("Error: MISTRAL_API_KEY environment variable is required");
+  if (!isAiConfigured()) {
+    console.error("Error: AI_API_KEY (or MISTRAL_API_KEY) environment variable is required");
     process.exit(1);
   }
   if (!process.env.GOOGLE_VISION_API_KEY) {
