@@ -249,6 +249,67 @@ describe("extractRoundup — structure gates, prose distinguishes", () => {
     expect(entries).toHaveLength(0);
     expect(listicle).toBe(false);
   });
+
+  test("hr-separated essay sections are not entries — the colon gate holds on the hr path", async () => {
+    const html = `<html><body>
+      <hr/>
+      <h2>Introduction</h2><p>A long essay about the year in music. Many words flow here.</p>
+      <hr/>
+      <h2>The Winners</h2><p>More essay prose, no discrete entries. Still flowing along.</p>
+      <hr/>
+      <h2>Conclusion</h2><p>The year ends as it began. The words keep on flowing.</p>
+      <hr/>
+    </body></html>`;
+    const fetchSpy = spyOn(globalThis, "fetch");
+    const { entries, listicle } = await extractRoundup(html, PAGE);
+    expect(entries).toHaveLength(0);
+    expect(listicle).toBe(false);
+    // No entry structure at all — not even a fallback call.
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  test("N entries separated by N-1 rules keep the first and last — head and tail are segments", async () => {
+    const html = `<html><body>
+      <figure><img src="https://media.example.com/one.jpg"/><p>Label One</p></figure>
+      <h2>Artist One: Album One</h2><p>A brilliant record. Truly special.</p>
+      <hr/>
+      <h2>Artist Two: Album Two</h2><p>Another standout release. A joy.</p>
+      <hr/>
+      <h2>Artist Three: Album Three</h2><p>A third gem, full of surprises.</p>
+      <hr/>
+      <h2>Artist Four: Album Four</h2><p>The fourth record closes the list.</p>
+    </body></html>`;
+    const { entries, listicle } = await extractRoundup(html, PAGE);
+    expect(entries.map((entry) => entry.artist)).toEqual([
+      "Artist One",
+      "Artist Two",
+      "Artist Three",
+      "Artist Four",
+    ]);
+    expect(listicle).toBe(true);
+    // The head span keeps the figure with its own entry, not the next one's.
+    expect(entries[0]!.artworkUrl).toBe("https://media.example.com/one.jpg");
+    expect(entries[0]!.label).toBe("Label One");
+  });
+
+  test("a page's title/dek and footer never join the split as phantom blocks", async () => {
+    const html = `<html><body>
+      <h1>The Best Albums</h1><p>A dek about the year's finest records, long enough to read as prose.</p>
+      <hr/>
+      <h2>Artist One: Album One</h2><p>A brilliant record. Truly special.</p>
+      <hr/>
+      <h2>Artist Two: Album Two</h2><p>Another standout release. A joy.</p>
+      <hr/>
+      <p>Footer prose about the publication, long enough to tempt a fallback call.</p>
+    </body></html>`;
+    const fetchSpy = spyOn(globalThis, "fetch");
+    const { entries, listicle } = await extractRoundup(html, PAGE);
+    expect(entries).toHaveLength(2);
+    expect(listicle).toBe(true);
+    // Head and tail carry no release heading — they are not entries, and not
+    // fallback blocks either.
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
 });
 
 describe("parseRoundupEntry — links and art details", () => {
@@ -288,6 +349,15 @@ describe("parseRoundupEntry — links and art details", () => {
     ]);
   });
 
+  test("a self-link differing only by tracking params is not a content page", () => {
+    const segment = `<h2>Artist One: Album One</h2>
+      <p>A great record. Truly special.</p>
+      <p><a href="${PAGE}?utm_source=roundup">The list itself</a></p>`;
+    const entry = parseRoundupEntry(segment, PAGE)!;
+    expect(entry.contentPageUrl).toBeUndefined();
+    expect(entry.storeLinks).toEqual([]);
+  });
+
   test("a figure's srcset picks the largest width; commas in URLs survive", () => {
     const segment = `<figure>
       <img src="https://media.example.com/small.jpg"
@@ -298,6 +368,18 @@ describe("parseRoundupEntry — links and art details", () => {
     const entry = parseRoundupEntry(segment, PAGE)!;
     expect(entry.artworkUrl).toBe("https://media.example.com/w_1600,c_limit/a.jpg");
     expect(entry.label).toBe("Self-released");
+  });
+
+  test("a lazy-load data: placeholder is no art; a root-relative src resolves against the page", () => {
+    const lazy = `<figure><img src="data:image/gif;base64,R0lGODlhAQABAAAAACw="/></figure>
+      <h2>Artist One: Album One</h2><p>A great record. Truly special.</p>`;
+    expect(parseRoundupEntry(lazy, PAGE)!.artworkUrl).toBeUndefined();
+
+    const relative = `<figure><img src="/photos/cover.jpg"/></figure>
+      <h2>Artist One: Album One</h2><p>A great record. Truly special.</p>`;
+    expect(parseRoundupEntry(relative, PAGE)!.artworkUrl).toBe(
+      "https://pitchfork.com/photos/cover.jpg",
+    );
   });
 
   test("a rank heading numbers the entry; the heading text keeps the release name", () => {
@@ -355,6 +437,32 @@ describe("extractRoundup — per-entry Mistral fallback", () => {
     expect(entries).toHaveLength(1);
     expect(entries[0]!.artist).toBe("Artist One");
     expect(listicle).toBe(false);
+  });
+
+  test("recovered entries keep their place in article order", async () => {
+    const html = `<html><body>
+      <hr/>
+      <h2>Artist One: Album One</h2><p>A brilliant record. Truly special.</p>
+      <hr/>
+      <div><p>Artist Two's Album Two is a stunning piece of work, full of wonder and surprise from start to finish.</p></div>
+      <hr/>
+      <h2>Artist Three: Album Three</h2><p>A third gem, full of surprises and delight.</p>
+      <hr/>
+    </body></html>`;
+    const fetchSpy = spyOn(globalThis, "fetch");
+    fetchSpy.mockResolvedValueOnce(
+      mockChatCompletionResponse(
+        '{"artist":"Artist Two","title":"Album Two","itemType":"album","description":"Artist Two\'s Album Two is a stunning piece of work."}',
+      ),
+    );
+
+    const { entries } = await extractRoundup(html, PAGE);
+    expect(entries.map((entry) => entry.artist)).toEqual([
+      "Artist One",
+      "Artist Two",
+      "Artist Three",
+    ]);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
   });
 
   test("no key means deterministic-only — no fallback calls", async () => {

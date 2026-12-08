@@ -158,4 +158,32 @@ describe("scrapeUrl — the cache between the picker and Add", () => {
     await scrapeUrl(url, "unknown");
     expect(fetchSpy).toHaveBeenCalledTimes(4);
   });
+
+  test("two overlapping shares of one list pay for one scrape", async () => {
+    // Hold the page fetch open so the second share arrives mid-scrape.
+    let releaseFetch!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseFetch = resolve;
+    });
+    let calls = 0;
+    const fetchSpy = spyOn(globalThis, "fetch");
+    fetchSpy.mockImplementation(async () => {
+      calls += 1;
+      if (calls === 1) {
+        await gate;
+        return new Response(PAGE_HTML, { headers: { "content-type": "text/html; charset=utf-8" } });
+      }
+      return mockChatCompletionResponse(TWO_RELEASES_JSON);
+    });
+
+    const url = "https://roundup.example/best-of-2026";
+    const first = scrapeUrl(url, "unknown");
+    const second = scrapeUrl(url, "unknown");
+    releaseFetch();
+    const [a, b] = await Promise.all([first, second]);
+    expect(a?.releases).toHaveLength(2);
+    expect(b).toEqual(a);
+    // One page fetch, one extraction — the second share rode the first's promise.
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+  });
 });
