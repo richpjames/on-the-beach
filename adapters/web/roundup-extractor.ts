@@ -241,22 +241,42 @@ function entryRank(segment: string, headingText: string): { rank?: number; headi
 
 const COMMERCE_PREFIX = /^(?:listen\s*\/\s*buy|listen|buy|stream|purchase|get it|watch|order)\b/i;
 
+/**
+ * A paragraph is editorial prose when it carries words of its own — not just a
+ * row of links — and isn't a Listen/Buy commerce block. Captions live in figures
+ * and never reach here.
+ */
+function isEditorialProse(inner: string): boolean {
+  const text = textOf(inner);
+  if (!text) return false;
+  const nonAnchorText = textOf(inner.replace(/<a\b[^>]*>[\s\S]*?<\/a>/gi, " "));
+  // A paragraph that is only links carries no prose.
+  if (!nonAnchorText) return false;
+  // The Listen/Buy block: commerce prefix and anchors.
+  return !(/<a\b/i.test(inner) && COMMERCE_PREFIX.test(text));
+}
+
 /** The entry's editorial paragraphs — captions and Listen/Buy blocks excluded. */
 function entryProse(segment: string): string[] {
   const noFigures = removeFigures(segment);
   const paragraphs: string[] = [];
   for (const m of noFigures.matchAll(PARAGRAPH_PATTERN)) {
     const inner = m[1] ?? "";
-    const text = textOf(inner);
-    if (!text) continue;
-    const nonAnchorText = textOf(inner.replace(/<a\b[^>]*>[\s\S]*?<\/a>/gi, " "));
-    // A paragraph that is only links carries no prose.
-    if (!nonAnchorText) continue;
-    // The Listen/Buy block: commerce prefix and anchors.
-    if (/<a\b/i.test(inner) && COMMERCE_PREFIX.test(text)) continue;
-    paragraphs.push(text);
+    if (isEditorialProse(inner)) paragraphs.push(textOf(inner));
   }
   return paragraphs;
+}
+
+/**
+ * The markup with editorial prose paragraphs blanked out. Prose links point at
+ * other records and press/social pages, not this entry's stores — collecting
+ * them would file another album's Bandcamp as this one's, or a staff page as its
+ * content page. Commerce blocks, link-only rows and bare anchors stay.
+ */
+function withoutProseParagraphs(html: string): string {
+  return html.replace(PARAGRAPH_PATTERN, (whole, inner: string) =>
+    isEditorialProse(inner) ? " " : whole,
+  );
 }
 
 function isSameSite(url: string, pageUrl: string): boolean {
@@ -277,13 +297,13 @@ function entryLinks(
   segment: string,
   pageUrl: string,
 ): { storeLinks: StoreLink[]; contentPageUrl?: string } {
-  const noFigures = removeFigures(segment);
+  const linkMarkup = withoutProseParagraphs(removeFigures(segment));
   const storeLinks: StoreLink[] = [];
   const seen = new Set<string>();
   const pageWithoutTracking = stripTrackingParams(pageUrl);
   let contentPageUrl: string | undefined;
 
-  for (const m of noFigures.matchAll(ANCHOR_OPEN_PATTERN)) {
+  for (const m of linkMarkup.matchAll(ANCHOR_OPEN_PATTERN)) {
     const href = readAttr(m[1] ?? "", "href");
     if (!href) continue;
     let resolved: URL;
