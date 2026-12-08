@@ -206,6 +206,19 @@ describe("parseUrl - pitchfork", () => {
       "https://www.pitchfork.com/reviews/albums/some-artist-some-album/",
     );
   });
+
+  test("a story URL is the pitchfork source too — the adapter dispatches on the path", () => {
+    const result = parseUrl(
+      "https://pitchfork.com/story/the-30-best-electronic-albums-of-2026/?utm_source=share",
+    );
+
+    expect(result.source).toBe("pitchfork");
+    expect(result.normalizedUrl).toBe(
+      "https://pitchfork.com/story/the-30-best-electronic-albums-of-2026/",
+    );
+    expect(result.potentialArtist).toBeUndefined();
+    expect(result.potentialTitle).toBeUndefined();
+  });
 });
 
 describe("parseUrl - apple music", () => {

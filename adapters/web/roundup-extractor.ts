@@ -1,0 +1,517 @@
+/**
+ * Reading a roundup/list: discrete release-headed entries, each with its own
+ * editorial prose, cover art, rank, label and store links.
+ *
+ * Deterministic first — Pitchfork's current markup (and any page that separates
+ * entries with `<hr>` or repeats "Artist: Title" headings) parses with zero LLM:
+ * exact prose, exact links, exact art. A per-entry Mistral fallback recovers
+ * entries the split can't read, concurrency-capped; a failed entry degrades
+ * alone, not the whole page.
+ *
+ * Listicle mode is a structure gate, not a hostname one: ≥2 release-headed
+ * entries whose scoped blocks carry editorial prose. A catalogue of product
+ * rows (no prose) or a bio that merely mentions releases in flowing prose never
+ * qualifies — those keep the generic flow. See the design doc
+ * `docs/plans/2026-12-08-roundup-list-ingest-design.md`.
+ */
+import { Mistral } from "@mistralai/mistralai";
+import type { ItemType, SourceName, StoreLink } from "../../domain/types";
+import { structuralItemType } from "../../domain/item-types";
+import { hostSourceForUrl, stripTrackingParams } from "../../domain/host-source";
+import { appleMusicAlbumUrl } from "../../domain/apple-music";
+import { isAtLeastASentence } from "../../domain/link-sources";
+import { inferGenreFromTitle, inferYearFromTitle } from "../../domain/roundup";
+import { parseUrl } from "../registry";
+import { decodeHtmlEntities, type OgData, type ScrapedMetadata } from "./html-metadata";
+import { buildCandidateId, type ExtractedReleaseCandidate } from "./link-extractor";
+import { fetchPageHtml, MAX_REVIEW_BYTES } from "./fetch-page";
+
+/** A list can sit a third of a megabyte into the document — read the whole body. */
+export const ROUNDUP_FETCH_TIMEOUT_MS = 20_000;
+
+/** Per-entry fallback calls run this many at a time. */
+const FALLBACK_CONCURRENCY = 5;
+/** Bound the fallback so a malformed page can't fan out without limit. */
+const MAX_FALLBACK_ENTRIES = 40;
+
+const DEFAULT_LINK_MODEL = "mistral-small-latest";
+const MAX_ENTRY_TEXT_CHARS = 6_000;
+
+/** One parsed entry. `description` is null when the page offers no scoped prose. */
+export interface RoundupEntry {
+  artist?: string;
+  title: string;
+  itemType: ItemType;
+  rank?: number;
+  description: string | null;
+  artworkUrl?: string;
+  label?: string;
+  storeLinks: StoreLink[];
+  contentPageUrl?: string;
+}
+
+export interface RoundupExtraction {
+  entries: RoundupEntry[];
+  /** ≥2 release-headed entries with scoped editorial prose. */
+  listicle: boolean;
+}
+
+// ---------------------------------------------------------------------------
+// Small HTML helpers
+// ---------------------------------------------------------------------------
+
+function stripNonContent(html: string): string {
+  return html
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, " ")
+    .replace(/<noscript\b[^>]*>[\s\S]*?<\/noscript>/gi, " ")
+    .replace(/<svg\b[^>]*>[\s\S]*?<\/svg>/gi, " ");
+}
+
+/** Visible text: tags stripped, entities decoded, whitespace collapsed. */
+function textOf(html: string): string {
+  return decodeHtmlEntities(html.replace(/<[^>]+>/g, " "))
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** One attribute off a tag's attribute list — `href`, not `data-offer-url`. */
+function readAttr(attrs: string, name: string): string | undefined {
+  const match = attrs.match(
+    new RegExp(`(?:^|[\\s/])${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'>]+))`, "i"),
+  );
+  if (!match) return undefined;
+  return match[1] ?? match[2] ?? match[3];
+}
+
+const FIGURE_PATTERN = /<figure\b[^>]*>[\s\S]*?<\/figure>/gi;
+const PARAGRAPH_PATTERN = /<p\b[^>]*>([\s\S]*?)<\/p>/gi;
+const ANCHOR_OPEN_PATTERN = /<a\b([^>]*)>/gi;
+
+function removeFigures(html: string): string {
+  return html.replace(FIGURE_PATTERN, " ");
+}
+
+// ---------------------------------------------------------------------------
+// Entry split
+// ---------------------------------------------------------------------------
+
+function hrSegments(cleaned: string): string[] {
+  const hrs = [...cleaned.matchAll(/<hr\s*\/?>/gi)].map((m) => m.index ?? 0);
+  if (hrs.length < 3) return [];
+  const segments: string[] = [];
+  for (let i = 0; i < hrs.length - 1; i += 1) {
+    segments.push(cleaned.slice(hrs[i], hrs[i + 1]));
+  }
+  return segments;
+}
+
+/**
+ * Heading-driven split for pages without `<hr>` separators: each "Artist: Title"
+ * h2/h3 starts an entry that runs to the next such heading. The colon structure
+ * is what marks a heading as release-naming rather than a section title.
+ */
+function headingSegments(cleaned: string): string[] {
+  const starts: number[] = [];
+  for (const m of cleaned.matchAll(/<h([23])\b[^>]*>([\s\S]*?)<\/h\1>/gi)) {
+    const text = textOf(m[2] ?? "");
+    if (!text || /^#?\d{1,3}[.)]?$/.test(text)) continue;
+    if (!text.includes(":")) continue;
+    starts.push(m.index ?? 0);
+  }
+  if (starts.length < 2) return [];
+  const segments: string[] = [];
+  for (let i = 0; i < starts.length; i += 1) {
+    segments.push(cleaned.slice(starts[i], starts[i + 1] ?? cleaned.length));
+  }
+  return segments;
+}
+
+// ---------------------------------------------------------------------------
+// Entry parse
+// ---------------------------------------------------------------------------
+
+/** The largest sensible srcset candidate, else the img's src. */
+function figureArtwork(figure: string): string | undefined {
+  const img = figure.match(/<img\b[^>]*>/i)?.[0];
+  if (!img) return undefined;
+  const srcset = readAttr(img, "srcset");
+  if (srcset) {
+    let best: { url: string; width: number } | null = null;
+    // URLs carry no spaces (percent-encoded), so `\S+` captures one whole even
+    // when it contains commas (`w_120,c_limit`); the descriptor is the `Nw` after it.
+    for (const m of srcset.matchAll(/(\S+)\s+(\d+(?:\.\d+)?)w\b/g)) {
+      const width = Number.parseFloat(m[2] ?? "0");
+      if (!best || width > best.width) best = { url: m[1] ?? "", width };
+    }
+    if (best?.url) return decodeHtmlEntities(best.url);
+  }
+  const src = readAttr(img, "src");
+  return src ? decodeHtmlEntities(src) : undefined;
+}
+
+/** The entry caption — figcaption, else the figure's last paragraph ("Self-released"). */
+function figureCaption(figure: string): string | undefined {
+  const figcaption = figure.match(/<figcaption\b[^>]*>([\s\S]*?)<\/figcaption>/i);
+  if (figcaption) {
+    const text = textOf(figcaption[1] ?? "");
+    if (text) return text;
+  }
+  const paragraphs = [...figure.matchAll(PARAGRAPH_PATTERN)];
+  const last = paragraphs[paragraphs.length - 1];
+  if (last) {
+    const text = textOf(last[1] ?? "");
+    if (text) return text;
+  }
+  return undefined;
+}
+
+/** The first non-numeric h2/h3 — the release name. */
+function releaseHeading(segment: string): string | null {
+  for (const m of segment.matchAll(/<h([23])\b[^>]*>([\s\S]*?)<\/h\1>/gi)) {
+    const text = textOf(m[2] ?? "");
+    if (!text || /^#?\d{1,3}[.)]?$/.test(text)) continue;
+    return text;
+  }
+  return null;
+}
+
+/** A rank from a leading "N." in the heading, or a standalone numeric heading. */
+function entryRank(segment: string, headingText: string): { rank?: number; headingText: string } {
+  const leading = headingText.match(/^#?(\d{1,3})[.)]\s+(.*)$/);
+  if (leading) {
+    return { rank: Number.parseInt(leading[1] ?? "", 10), headingText: leading[2] ?? "" };
+  }
+  const numeric = segment.match(/<(?:div|h[1-6])\b[^>]*>\s*#?(\d{1,3})[.)]?\s*<\/(?:div|h[1-6])>/i);
+  if (numeric) return { rank: Number.parseInt(numeric[1] ?? "", 10), headingText };
+  return { headingText };
+}
+
+const COMMERCE_PREFIX = /^(?:listen\s*\/\s*buy|listen|buy|stream|purchase|get it|watch|order)\b/i;
+
+/** The entry's editorial paragraphs — captions and Listen/Buy blocks excluded. */
+function entryProse(segment: string): string[] {
+  const noFigures = removeFigures(segment);
+  const paragraphs: string[] = [];
+  for (const m of noFigures.matchAll(PARAGRAPH_PATTERN)) {
+    const inner = m[1] ?? "";
+    const text = textOf(inner);
+    if (!text) continue;
+    const nonAnchorText = textOf(inner.replace(/<a\b[^>]*>[\s\S]*?<\/a>/gi, " "));
+    // A paragraph that is only links carries no prose.
+    if (!nonAnchorText) continue;
+    // The Listen/Buy block: commerce prefix and anchors.
+    if (/<a\b/i.test(inner) && COMMERCE_PREFIX.test(text)) continue;
+    paragraphs.push(text);
+  }
+  return paragraphs;
+}
+
+function isSameSite(url: string, pageUrl: string): boolean {
+  const pageName = hostSourceForUrl(pageUrl)?.name ?? null;
+  const anchorName = hostSourceForUrl(url)?.name ?? null;
+  if (pageName && anchorName) return pageName === anchorName;
+  try {
+    const pageHost = new URL(pageUrl).hostname.toLowerCase().replace(/^www\./, "");
+    const anchorHost = new URL(url).hostname.toLowerCase().replace(/^www\./, "");
+    return pageHost === anchorHost;
+  } catch {
+    return false;
+  }
+}
+
+/** Every store link per entry, plus the entry's own content page on the site. */
+function entryLinks(
+  segment: string,
+  pageUrl: string,
+): { storeLinks: StoreLink[]; contentPageUrl?: string } {
+  const noFigures = removeFigures(segment);
+  const storeLinks: StoreLink[] = [];
+  const seen = new Set<string>();
+  let contentPageUrl: string | undefined;
+
+  for (const m of noFigures.matchAll(ANCHOR_OPEN_PATTERN)) {
+    const href = readAttr(m[1] ?? "", "href");
+    if (!href) continue;
+    let resolved: URL;
+    try {
+      resolved = new URL(decodeHtmlEntities(href), pageUrl);
+    } catch {
+      continue;
+    }
+    if (resolved.protocol !== "http:" && resolved.protocol !== "https:") continue;
+    resolved.hash = "";
+    const url = resolved.toString();
+    if (url === pageUrl) continue;
+
+    if (isSameSite(url, pageUrl)) {
+      // The entry's own review/content page stays secondary; the first one wins.
+      if (!contentPageUrl) contentPageUrl = stripTrackingParams(url);
+      continue;
+    }
+
+    let cleaned = stripTrackingParams(url);
+    const parsed = parseUrl(cleaned);
+    const source: SourceName | null = parsed.source === "unknown" ? null : parsed.source;
+    // An Apple track deep-link (?i=) reduces to the album it belongs to.
+    if (source === "apple_music") cleaned = appleMusicAlbumUrl(cleaned) ?? cleaned;
+    if (seen.has(cleaned)) continue;
+    seen.add(cleaned);
+    storeLinks.push({ url: cleaned, source });
+  }
+
+  return { storeLinks, contentPageUrl };
+}
+
+/**
+ * Parse one entry segment deterministically, or null when it names no release.
+ * Pure: no network, no LLM — the same markup always reads the same way.
+ */
+export function parseRoundupEntry(segment: string, pageUrl: string): RoundupEntry | null {
+  const heading = releaseHeading(segment);
+  if (!heading) return null;
+
+  const { rank, headingText } = entryRank(segment, heading);
+  const colonIdx = headingText.indexOf(":");
+  const artist = colonIdx > 0 ? headingText.slice(0, colonIdx).trim() : undefined;
+  const title = (colonIdx > 0 ? headingText.slice(colonIdx + 1) : headingText).trim();
+  if (!title) return null;
+
+  const figure = segment.match(FIGURE_PATTERN)?.[0];
+  const prose = entryProse(segment);
+  const { storeLinks, contentPageUrl } = entryLinks(segment, pageUrl);
+
+  return {
+    ...(artist ? { artist } : {}),
+    title,
+    itemType: structuralItemType({ artist, title, text: `${headingText} ${prose.join(" ")}` }),
+    ...(rank !== undefined && Number.isFinite(rank) ? { rank } : {}),
+    description: prose.length ? prose.join("\n\n") : null,
+    ...(figure ? { artworkUrl: figureArtwork(figure) } : {}),
+    ...(figure ? { label: figureCaption(figure) } : {}),
+    storeLinks,
+    ...(contentPageUrl ? { contentPageUrl } : {}),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Per-entry Mistral fallback
+// ---------------------------------------------------------------------------
+
+const ROUNDUP_ENTRY_PROMPT =
+  "You are reading one entry of a music roundup/list. " +
+  "Respond with JSON only: " +
+  '{"artist":"string|null","title":"string|null","itemType":"album|ep|single|track|mix|compilation|null","description":"string|null"}. ' +
+  "The artist and title name the one release this entry is about; split an 'Artist: Title' heading on the first colon. " +
+  "itemType: a various-artists credit is 'compilation'; an explicit EP is 'ep'; a continuous DJ mix, radio show or episode is 'mix'; otherwise 'album'. " +
+  "description is the entry's editorial prose quoted VERBATIM as one contiguous block scoped to this entry — " +
+  "null when the entry offers none. A sentence merely mentioning a release in flowing prose is NOT a description. " +
+  "Do not invent a release. Return null title when the entry names no concrete release.";
+
+interface LlmEntry {
+  artist?: string;
+  title?: string;
+  itemType?: ItemType;
+  description?: string | null;
+}
+
+function parseLlmEntry(raw: string): LlmEntry | null {
+  const trimmed = raw.trim();
+  const fenced = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  try {
+    const parsed = JSON.parse(fenced ? (fenced[1] ?? "") : trimmed) as Record<string, unknown>;
+    const title = typeof parsed.title === "string" ? parsed.title.trim() : "";
+    if (!title || title.toLowerCase() === "null") return null;
+    const artist =
+      typeof parsed.artist === "string" &&
+      parsed.artist.trim() &&
+      parsed.artist.toLowerCase() !== "null"
+        ? parsed.artist.trim()
+        : undefined;
+    const itemType = normalizeItemType(parsed.itemType);
+    const description =
+      typeof parsed.description === "string" &&
+      parsed.description.trim() &&
+      parsed.description.toLowerCase() !== "null"
+        ? parsed.description.trim()
+        : null;
+    return { artist, title, itemType, description };
+  } catch {
+    return null;
+  }
+}
+
+function normalizeItemType(value: unknown): ItemType | undefined {
+  if (typeof value !== "string") return undefined;
+  switch (value.trim().toLowerCase()) {
+    case "album":
+      return "album";
+    case "ep":
+      return "ep";
+    case "single":
+      return "single";
+    case "track":
+      return "track";
+    case "mix":
+    case "mixtape":
+      return "mix";
+    case "compilation":
+      return "compilation";
+    default:
+      return undefined;
+  }
+}
+
+async function recoverEntry(blockText: string, pageUrl: string): Promise<RoundupEntry | null> {
+  const apiKey = process.env.MISTRAL_API_KEY;
+  if (!apiKey) return null;
+  const snippet = blockText.trim().slice(0, MAX_ENTRY_TEXT_CHARS);
+  if (!snippet) return null;
+  const client = new Mistral({ apiKey });
+  const model = process.env.MISTRAL_LINK_MODEL?.trim() || DEFAULT_LINK_MODEL;
+  try {
+    const response = await client.chat.complete({
+      model,
+      temperature: 0,
+      responseFormat: { type: "json_object" },
+      messages: [
+        {
+          role: "user",
+          content: [
+            {
+              type: "text",
+              text: `${ROUNDUP_ENTRY_PROMPT}\n\nURL: ${pageUrl}\n\nEntry:\n${snippet}`,
+            },
+          ],
+        },
+      ],
+    });
+    const content = response.choices[0]?.message?.content;
+    const text = typeof content === "string" ? content : null;
+    if (!text) return null;
+    const parsed = parseLlmEntry(text);
+    if (!parsed?.title) return null;
+    return {
+      ...(parsed.artist ? { artist: parsed.artist } : {}),
+      title: parsed.title,
+      itemType:
+        parsed.itemType ??
+        structuralItemType({
+          artist: parsed.artist,
+          title: parsed.title,
+          text: parsed.description ?? "",
+        }),
+      description: parsed.description ?? null,
+      storeLinks: [],
+    };
+  } catch (err) {
+    // A failed entry degrades alone — the page's other entries still stand.
+    console.error("[roundup] per-entry extraction failed:", err);
+    return null;
+  }
+}
+
+async function recoverEntries(blocks: string[], pageUrl: string): Promise<RoundupEntry[]> {
+  const capped = blocks.slice(0, MAX_FALLBACK_ENTRIES);
+  const recovered: RoundupEntry[] = [];
+  for (let i = 0; i < capped.length; i += FALLBACK_CONCURRENCY) {
+    const batch = capped.slice(i, i + FALLBACK_CONCURRENCY);
+    const results = await Promise.all(batch.map((block) => recoverEntry(textOf(block), pageUrl)));
+    for (const entry of results) if (entry) recovered.push(entry);
+  }
+  return recovered;
+}
+
+// ---------------------------------------------------------------------------
+// Orchestration
+// ---------------------------------------------------------------------------
+
+/**
+ * Read a page's roundup entries: deterministic split first, per-entry Mistral
+ * fallback for blocks the split can't read (only when some structure was found,
+ * so a structureless page costs nothing here). The listicle gate counts entries
+ * whose scoped prose reads as at least a sentence.
+ */
+export async function extractRoundup(html: string, pageUrl: string): Promise<RoundupExtraction> {
+  const cleaned = stripNonContent(html);
+
+  let segments = hrSegments(cleaned);
+  let parsed = segments.map((segment) => ({ segment, entry: parseRoundupEntry(segment, pageUrl) }));
+  let entries = parsed.flatMap((p) => (p.entry ? [p.entry] : []));
+
+  if (entries.length < 2) {
+    const headingParsed = headingSegments(cleaned).map((segment) => ({
+      segment,
+      entry: parseRoundupEntry(segment, pageUrl),
+    }));
+    const headingEntries = headingParsed.flatMap((p) => (p.entry ? [p.entry] : []));
+    if (headingEntries.length > entries.length) {
+      parsed = headingParsed;
+      entries = headingEntries;
+    }
+  }
+
+  // Per-entry fallback only once some structure was recognised — a page with no
+  // entries at all is left to the caller's whole-page extraction.
+  if (entries.length >= 1 && process.env.MISTRAL_API_KEY) {
+    const failed = parsed
+      .filter((p) => !p.entry && textOf(p.segment).length > 80)
+      .map((p) => p.segment);
+    if (failed.length) {
+      entries = [...entries, ...(await recoverEntries(failed, pageUrl))];
+    }
+  }
+
+  const proseEntries = entries.filter(
+    (entry) => entry.description && isAtLeastASentence(entry.description),
+  );
+  return { entries, listicle: proseEntries.length >= 2 };
+}
+
+/** Fetch a page far enough to reach a list: 1.5 MB, whole body, 20 s budget. */
+export function fetchRoundupHtml(url: string): Promise<string | null> {
+  return fetchPageHtml(url, ROUNDUP_FETCH_TIMEOUT_MS, {
+    maxBytes: MAX_REVIEW_BYTES,
+    stopAt: "</body>",
+  });
+}
+
+/** One entry as a release candidate — deterministic id, prose, art, rank, links. */
+export function roundupCandidate(entry: RoundupEntry, index: number): ExtractedReleaseCandidate {
+  return {
+    candidateId: buildCandidateId(entry.artist, entry.title, index),
+    ...(entry.artist ? { artist: entry.artist } : {}),
+    title: entry.title,
+    itemType: entry.itemType,
+    description: entry.description,
+    ...(entry.rank !== undefined ? { rank: entry.rank } : {}),
+    ...(entry.artworkUrl ? { artworkUrl: entry.artworkUrl } : {}),
+    ...(entry.label ? { label: entry.label } : {}),
+    storeLinks: entry.storeLinks,
+    ...(entry.contentPageUrl ? { contentPageUrl: entry.contentPageUrl } : {}),
+    evidence: "roundup entry",
+  };
+}
+
+/**
+ * The listicle scrape: every entry a candidate, the listing URL primary (no
+ * per-entry promotion), year/genre inferred from the page title. No `imageUrl` —
+ * the page's OG banner is the list's art, not any entry's, and must never stamp
+ * all thirty.
+ */
+export function listicleMetadata(
+  entries: RoundupEntry[],
+  og: OgData,
+  pageUrl: string,
+): ScrapedMetadata {
+  const pageTitle = og.ogTitle || og.title;
+  return {
+    releases: entries.map(roundupCandidate),
+    listicle: true,
+    pageTitle,
+    siteName: og.ogSiteName,
+    year: inferYearFromTitle(pageTitle ?? ""),
+    genre: inferGenreFromTitle(pageTitle ?? ""),
+    canonicalUrl: pageUrl,
+  };
+}

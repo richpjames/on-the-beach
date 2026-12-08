@@ -164,11 +164,13 @@ const URL_PATTERNS: Array<{
     }),
   },
   {
-    // Pitchfork review slugs concatenate artist(s) and album with hyphens, so
-    // they can't be split reliably from the URL alone — leave artist/title for
-    // the page scraper to recover from OG tags / JSON-LD.
+    // Every Pitchfork path is the pitchfork source: reviews keep the head-only
+    // OG/JSON-LD scrape, stories (best-of lists included) run the roundup read.
+    // Slugs concatenate artist(s) and album with hyphens, so they can't be
+    // split reliably from the URL alone — leave artist/title for the page
+    // scraper to recover.
     source: "pitchfork",
-    pattern: /^https?:\/\/(?:www\.)?pitchfork\.com\/reviews\/albums\/[^/?]+/,
+    pattern: /^https?:\/\/(?:www\.)?pitchfork\.com\//,
   },
   {
     // eBay's country sites (ebay.es, ebay.co.uk, …) share one catalogue of
