@@ -454,6 +454,22 @@ describe("parseRoundupEntry — links and art details", () => {
     expect(entry.storeLinks).toEqual([]);
   });
 
+  test("prose links to other records and press pages stay out of the entry's links", () => {
+    const segment = `<h2>Artist One: Album One</h2>
+      <p>A great record. Fans of <a href="https://otherartist.bandcamp.com/album/other">Other Artist</a>
+        will love it; see our <a href="https://pitchfork.com/staff/">staff page</a>.</p>
+      <p><strong>Listen/Buy: <a href="https://open.spotify.com/album/one">Spotify</a></strong></p>
+      <p><a href="https://pitchfork.com/reviews/albums/artist-one-album-one/">Review</a></p>`;
+    const entry = parseRoundupEntry(segment, PAGE)!;
+    // The prose's Bandcamp link is another record's and its staff link is press —
+    // neither belongs to this entry. Only the Listen/Buy block is a store link.
+    expect(entry.storeLinks).toEqual([
+      { url: "https://open.spotify.com/album/one", source: "spotify" },
+    ]);
+    // The content page is the link-only Review row, not the prose's staff page.
+    expect(entry.contentPageUrl).toBe("https://pitchfork.com/reviews/albums/artist-one-album-one/");
+  });
+
   test("a figure's srcset picks the largest width; commas in URLs survive", () => {
     const segment = `<figure>
       <img src="https://media.example.com/small.jpg"

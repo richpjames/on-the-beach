@@ -30,7 +30,10 @@ link/notes handling.
 - An entry's own **review/content page stays secondary** (editorial link);
   the roundup URL remains primary.
 - **Save all store links** found per entry (Apple, Bandcamp, Spotify, Tidal,
-  Amazon, Rough Trade…); unmodeled hosts save with a null source.
+  Amazon, Rough Trade…); unmodeled hosts save with a null source. Read from the
+  entry's commerce and link-only rows, not its editorial prose — a prose link to
+  another record or a press page is neither this entry's store nor its content
+  page.
 - **Deterministic extraction first**; a per-entry model call as the generic
   fallback, concurrency-capped. **~10 min scrape cache** between the 409 and the
   re-post. **20 s fetch budget** with "Reading the list…" progress.
