@@ -113,7 +113,7 @@ describe("createMusicItemsFromUrl: multi-release page provenance", () => {
     }
   });
 
-  test("keeps the shared note and appends the page to it", async () => {
+  test("keeps the shared note ahead of the page provenance, blank-line joined", async () => {
     mockScrape(
       "Shop update: new arrivals",
       '{"releases":[{"artist":"Halbe Zeit","title":"Tagwerk","itemType":"album"},{"artist":"Ninth Hour","title":"Slow Tide","itemType":"album"}]}',
@@ -126,7 +126,7 @@ describe("createMusicItemsFromUrl: multi-release page provenance", () => {
 
     expect(results).toHaveLength(2);
     expect(results[0]!.item.notes).toBe(
-      "Via email from noreply@shop.example — From Shop update: new arrivals (https://shop.example/new-arrivals)",
+      "Via email from noreply@shop.example\n\nFrom Shop update: new arrivals (https://shop.example/new-arrivals)",
     );
   });
 

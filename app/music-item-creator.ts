@@ -10,17 +10,20 @@ import {
   type ParsedUrl,
 } from "../adapters/registry";
 import { isValidUrl, normalize, capitalize } from "../domain/text";
+import { hostSourceForUrl } from "../domain/host-source";
 import { scrapeUrl, UnsupportedMusicLinkError } from "./scrape";
 import { remindAtForReleaseDate } from "../domain/release-dates";
 import { getArtistWatchSettings } from "./settings";
-import { enrichSecondaryLinkInBackground } from "./secondary-link-enrichment";
+import { enrichSecondaryLinkInBackground, saveLink } from "./secondary-link-enrichment";
 import { enrichNotesInBackground } from "./notes-enrichment";
 import {
   pickPrimaryReleaseCandidate,
   extractReleaseCandidatesFromWebText,
   buildCandidateId,
+  type ExtractedReleaseCandidate,
 } from "../adapters/web/link-extractor";
 import { stripSiteSuffix } from "../adapters/web/index";
+import type { ScrapedMetadata } from "../adapters/web/html-metadata";
 import { fullItemSelect } from "./queries/full-item-select";
 import {
   createMusicItemDirect as createMusicItemDirectInStore,
@@ -28,6 +31,7 @@ import {
   fetchFullItem,
   findDuplicateItems,
   getOrCreateArtist,
+  getOrCreateSource,
   queueSuggestionPrefetch,
   DUPLICATE_MATCH_LIMIT,
   type CreateMusicItemDirectOptions,
@@ -41,6 +45,7 @@ import type {
   LinkReleaseCandidate,
   MusicItemFull,
   SourceName,
+  StoreLink,
 } from "../domain/types";
 
 // ---------------------------------------------------------------------------
@@ -119,6 +124,18 @@ interface ReleaseCandidateInput {
   /** What the copy costs, where the source names a price (the eBay enricher does). */
   priceCents?: number;
   currency?: string;
+  /** The entry's editorial prose, verbatim — composed into the notes ahead of the user's own. */
+  description?: string | null;
+  /** The entry's rank in the list, where the page numbered it. */
+  rank?: number;
+  /** Every store link found per entry — saved secondary at insert, never promoted. */
+  storeLinks?: StoreLink[];
+  /** The entry's own review/content page on the listing's site, kept secondary. */
+  contentPageUrl?: string;
+  /** The site's own name for itself (`og:site_name`) — names a hostname source's display label. */
+  sourceDisplayName?: string;
+  /** Already in the library — the picker premarks it "In your list", still selectable. */
+  inLibrary?: boolean;
 }
 
 const MAX_SOURCE_NOTE_TITLE_CHARS = 120;
@@ -141,16 +158,22 @@ export function formatPageSourceNote(url: string, pageTitle?: string): string {
 }
 
 /**
- * Join whatever note the request supplied with the page's provenance line,
- * using the same " — " separator the photo ingest uses for its "Via photo
- * from …" suffix. Returns null when there's nothing to store.
+ * Compose the stored note: the entry's editorial prose first, then whatever
+ * note the request supplied, then the page's provenance line — last, so the
+ * writing reads before the bookkeeping. Parts are joined verbatim with a blank
+ * line between them (prose paragraphs keep their own spacing); no cap. Returns
+ * null when there's nothing to store.
  */
-function composeNotes(notes: string | null | undefined, sourceNote?: string): string | null {
-  const parts = [notes, sourceNote]
+function composeNotes(
+  notes: string | null | undefined,
+  sourceNote?: string,
+  description?: string | null,
+): string | null {
+  const parts = [description, notes, sourceNote]
     .map((part) => part?.trim())
     .filter((part): part is string => Boolean(part));
 
-  return parts.length ? parts.join(" — ") : null;
+  return parts.length ? parts.join("\n\n") : null;
 }
 
 /**
@@ -194,6 +217,9 @@ function toReleaseCandidate(input: ReleaseCandidateInput): LinkReleaseCandidate 
     evidence: input.evidence,
     isPrimary: input.isPrimary,
     url: input.url,
+    ...(input.artworkUrl ? { artworkUrl: input.artworkUrl } : {}),
+    ...(input.rank !== undefined ? { rank: input.rank } : {}),
+    ...(input.inLibrary !== undefined ? { inLibrary: input.inLibrary } : {}),
   };
 }
 
@@ -272,6 +298,17 @@ async function fetchItemsByUrls(
   return [...byId.values()];
 }
 
+/**
+ * The source row for an unmodelled link: the host's registrable label, resolved
+ * or created inert. A URL that names no public site (an IP literal, an intranet
+ * name) gets no row — its link carries a null source, as before.
+ */
+async function hostnameSourceId(url: string, displayName?: string): Promise<number | null> {
+  const host = hostSourceForUrl(url);
+  if (!host) return null;
+  return getOrCreateSource(host.name, displayName);
+}
+
 async function insertMusicItemWithLink(
   normalizedUrl: string,
   sourceName: string,
@@ -288,7 +325,13 @@ async function insertMusicItemWithLink(
   // Mixcloud link, not an unknown one.
   const linkUrl = candidate.url ?? normalizedUrl;
   const linkSource = candidate.url ? (candidate.source ?? "unknown") : sourceName;
-  const sourceId = await getSourceId(linkSource);
+  // An unmodelled host earns a hostname source row ("stereogum") so the badge
+  // says the site, not "Link" — inert capabilities, display name from the
+  // site's own og:site_name where the scrape carried one.
+  const sourceId =
+    linkSource === "unknown"
+      ? await hostnameSourceId(linkUrl, candidate.sourceDisplayName)
+      : await getSourceId(linkSource);
 
   const remindAt = await remindAtForScrapedRelease(candidate.releaseDate);
 
@@ -301,7 +344,7 @@ async function insertMusicItemWithLink(
       artistId,
       listenStatus: overrides?.listenStatus ?? "to-listen",
       purchaseIntent: overrides?.purchaseIntent ?? "no",
-      notes: composeNotes(overrides?.notes, candidate.sourceNote),
+      notes: composeNotes(overrides?.notes, candidate.sourceNote, candidate.description),
       artworkUrl: overrides?.artworkUrl ?? candidate.artworkUrl ?? null,
       label: overrides?.label ?? candidate.label ?? null,
       year: overrides?.year ?? candidate.year ?? null,
@@ -335,6 +378,22 @@ async function insertMusicItemWithLink(
     listingKey: marketplaceListingKey(linkUrl),
     metadata: candidate.embedMetadata ? JSON.stringify(candidate.embedMetadata) : null,
   });
+
+  // A roundup entry's store links and its own content page are saved secondary
+  // at insert — the listing URL stays primary. The active-service link thereby
+  // exists immediately for most entries; the background gap-fill search only
+  // runs for the rest. Unmodelled hosts save with a null source.
+  for (const storeLink of candidate.storeLinks ?? []) {
+    await saveLink(inserted.id, storeLink.url, storeLink.source);
+  }
+  if (candidate.contentPageUrl) {
+    const contentSource = parseUrl(candidate.contentPageUrl).source;
+    await saveLink(
+      inserted.id,
+      candidate.contentPageUrl,
+      contentSource === "unknown" ? null : contentSource,
+    );
+  }
 
   const item = await fetchFullItem(inserted.id);
   if (!item) {
@@ -486,7 +545,7 @@ async function resolveMarketplaceListing(
     isPrimary: release.isPrimary,
   }));
 
-  const resolved = selectReleaseCandidates(parsed, candidates, overrides);
+  const resolved = await selectReleaseCandidates(parsed, candidates, overrides);
   // A lot — several releases in one listing — dedupes per release, like a
   // round-up page: filing release A today must not block adding release B from
   // the same listing tomorrow. A single-release listing keeps the strong
@@ -495,16 +554,92 @@ async function resolveMarketplaceListing(
 }
 
 /**
- * The downstream half shared by the unknown-page and marketplace paths: the
- * user's selection, their title override, the primary-candidate pick, and the
- * ambiguous picker when several releases remain and none stood out.
+ * One scraped release as a creation candidate. Entry-level evidence — the
+ * entry's own art, prose, rank, label, store links — wins over page-level
+ * metadata; the page's year/genre inference only fills gaps the entry leaves.
+ * In listicle mode the scrape carries no page image at all: the OG banner is
+ * the list's art, not any entry's.
  */
-function selectReleaseCandidates(
+function mapReleaseCandidate(
+  release: ExtractedReleaseCandidate,
+  scraped: ScrapedMetadata | null,
+  sourceNote: string | undefined,
+  overrides?: Partial<CreateMusicItemInput>,
+): ReleaseCandidateInput {
+  const releaseLink = release.url ? parseUrl(release.url) : null;
+
+  return {
+    candidateId: release.candidateId,
+    title: release.title || "Untitled",
+    artistName: release.artist,
+    itemType: release.itemType ?? "album",
+    artworkUrl: overrides?.artworkUrl ?? release.artworkUrl ?? scraped?.imageUrl ?? null,
+    confidence: release.confidence,
+    evidence: release.evidence,
+    isPrimary: release.isPrimary,
+    ...(releaseLink ? { url: releaseLink.normalizedUrl, source: releaseLink.source } : {}),
+    sourceNote,
+    description: release.description ?? null,
+    ...(release.rank !== undefined ? { rank: release.rank } : {}),
+    ...(release.label ? { label: release.label } : {}),
+    ...(release.storeLinks?.length ? { storeLinks: release.storeLinks } : {}),
+    ...(release.contentPageUrl ? { contentPageUrl: release.contentPageUrl } : {}),
+    ...(scraped?.year !== undefined ? { year: overrides?.year ?? scraped.year } : {}),
+    ...(scraped?.genre ? { genre: overrides?.genre ?? scraped.genre } : {}),
+    ...(scraped?.siteName ? { sourceDisplayName: scraped.siteName } : {}),
+  };
+}
+
+/**
+ * Flag candidates already in the library so the picker can premark them
+ * "In your list" — a hint, not a gate: premarked rows stay selectable, and
+ * insert-time skipping is unchanged. Mirrors the warn-mode library check:
+ * items filed under these URLs seed the set (one batched fetch — on a re-share
+ * of the same listing they are every previously added entry), then per-candidate
+ * work-level matches accumulate within `DUPLICATE_MATCH_LIMIT`.
+ */
+async function premarkInLibrary(
+  parsed: ParsedUrl,
+  candidates: ReleaseCandidateInput[],
+  overrides?: Partial<CreateMusicItemInput>,
+): Promise<void> {
+  const existingItems = await fetchItemsByUrls(
+    [
+      parsed.normalizedUrl,
+      ...candidates.map((candidate) => candidate.url).filter((url): url is string => Boolean(url)),
+    ],
+    marketplaceListingKey(parsed.normalizedUrl),
+  );
+  const byId = new Map<number, MusicItemFull>(existingItems.map((item) => [item.id, item]));
+  for (const candidate of candidates) {
+    if (byId.size >= DUPLICATE_MATCH_LIMIT) break;
+    const found = await findDuplicateItems(candidate.artistName, candidate.title, {
+      musicbrainzReleaseId: overrides?.musicbrainzReleaseId,
+      musicbrainzReleaseGroupId: overrides?.musicbrainzReleaseGroupId,
+      discogsReleaseId: overrides?.discogsReleaseId,
+      discogsMasterId: overrides?.discogsMasterId,
+    });
+    for (const item of found) byId.set(item.id, item);
+  }
+
+  const items = [...byId.values()];
+  for (const candidate of candidates) {
+    candidate.inLibrary = matchExistingItem(items, candidate) !== null;
+  }
+}
+
+/**
+ * The downstream half shared by the unknown-page, known-source roundup and
+ * marketplace paths: the user's selection, their title override, the
+ * primary-candidate pick, and the ambiguous picker when several releases
+ * remain and none stood out.
+ */
+async function selectReleaseCandidates(
   parsed: ParsedUrl,
   extractedCandidates: ReleaseCandidateInput[],
   overrides?: Partial<CreateMusicItemInput>,
-  pageFallback?: { artworkUrl?: string | null; sourceNote?: string },
-): ResolveOutput {
+  pageFallback?: { artworkUrl?: string | null; sourceNote?: string; listicle?: boolean },
+): Promise<ResolveOutput> {
   const selectedCandidates = resolveSelectedCandidates(extractedCandidates, overrides);
 
   if (selectedCandidates.length === 1) {
@@ -550,10 +685,14 @@ function selectReleaseCandidates(
     };
   }
 
-  const primaryCandidate = pickPrimaryReleaseCandidate(
-    parsed.normalizedUrl,
-    extractedCandidates.map(toReleaseCandidate),
-  );
+  // A listicle never promotes one entry: the listing URL is primary for every
+  // pick, and choosing entries is the whole point — skip the primary guess.
+  const primaryCandidate = pageFallback?.listicle
+    ? null
+    : pickPrimaryReleaseCandidate(
+        parsed.normalizedUrl,
+        extractedCandidates.map(toReleaseCandidate),
+      );
 
   if (primaryCandidate) {
     const chosen = extractedCandidates.find(
@@ -570,6 +709,8 @@ function selectReleaseCandidates(
       };
     }
   }
+
+  await premarkInLibrary(parsed, extractedCandidates, overrides);
 
   throw new AmbiguousLinkSelectionError({
     kind: "ambiguous_link",
@@ -602,9 +743,36 @@ async function resolveReleaseCandidates(
       return resolveMarketplaceListing(parsed, overrides);
     }
 
+    const knownReleases = scraped?.releases ?? [];
+
+    // A modelled source whose scrape named several releases is a roundup too
+    // (a Pitchfork best-of list): route through the multi-candidate flow, with
+    // the listing flag so URL dedupe runs per release, not per listing.
+    if (knownReleases.length > 1) {
+      const sourceNote = formatPageSourceNote(parsed.normalizedUrl, scraped?.pageTitle);
+      const candidates = knownReleases.map((release) =>
+        mapReleaseCandidate(release, scraped, sourceNote, overrides),
+      );
+      const resolved = await selectReleaseCandidates(parsed, candidates, overrides, {
+        artworkUrl: scraped?.imageUrl ?? null,
+        sourceNote,
+        listicle: scraped?.listicle === true,
+      });
+      return { ...resolved, listingNamesSeveralReleases: true };
+    }
+
+    // One release (or none): the scrape's own candidate carries the entry's
+    // prose, art and links where it has them — a story naming one release is
+    // that release's item, the story URL still primary.
+    const single = knownReleases[0];
     const title =
-      overrides?.title || scraped?.potentialTitle || parsed.potentialTitle || "Untitled";
-    const artistName = overrides?.artistName || scraped?.potentialArtist || parsed.potentialArtist;
+      overrides?.title ||
+      single?.title ||
+      scraped?.potentialTitle ||
+      parsed.potentialTitle ||
+      "Untitled";
+    const artistName =
+      overrides?.artistName || single?.artist || scraped?.potentialArtist || parsed.potentialArtist;
 
     return {
       normalizedUrl: scraped?.canonicalUrl || parsed.normalizedUrl,
@@ -613,15 +781,19 @@ async function resolveReleaseCandidates(
         {
           title,
           artistName,
-          itemType: overrides?.itemType ?? scraped?.itemType ?? "album",
-          artworkUrl: overrides?.artworkUrl ?? scraped?.imageUrl ?? null,
+          itemType: overrides?.itemType ?? single?.itemType ?? scraped?.itemType ?? "album",
+          artworkUrl: overrides?.artworkUrl ?? single?.artworkUrl ?? scraped?.imageUrl ?? null,
           embedMetadata: scraped?.embedMetadata,
           releaseDate: scraped?.releaseDate,
           year: overrides?.year ?? scraped?.year,
           genre: overrides?.genre ?? scraped?.genre,
-          label: overrides?.label ?? scraped?.label,
+          label: overrides?.label ?? single?.label ?? scraped?.label,
           priceCents: overrides?.priceCents ?? scraped?.priceCents,
           currency: overrides?.currency ?? scraped?.currency,
+          description: single?.description ?? null,
+          ...(single?.storeLinks?.length ? { storeLinks: single.storeLinks } : {}),
+          ...(single?.contentPageUrl ? { contentPageUrl: single.contentPageUrl } : {}),
+          ...(scraped?.siteName ? { sourceDisplayName: scraped.siteName } : {}),
         },
       ],
     };
@@ -638,22 +810,9 @@ async function resolveReleaseCandidates(
       ? formatPageSourceNote(parsed.normalizedUrl, scraped?.pageTitle)
       : undefined;
 
-  const extractedCandidates = releases.map((release) => {
-    const releaseLink = release.url ? parseUrl(release.url) : null;
-
-    return {
-      candidateId: release.candidateId,
-      title: release.title || "Untitled",
-      artistName: release.artist,
-      itemType: release.itemType ?? "album",
-      artworkUrl: overrides?.artworkUrl ?? scraped?.imageUrl ?? null,
-      confidence: release.confidence,
-      evidence: release.evidence,
-      isPrimary: release.isPrimary,
-      ...(releaseLink ? { url: releaseLink.normalizedUrl, source: releaseLink.source } : {}),
-      sourceNote,
-    };
-  });
+  const extractedCandidates = releases.map((release) =>
+    mapReleaseCandidate(release, scraped, sourceNote, overrides),
+  );
 
   if (extractedCandidates.length === 0) {
     // A null scrape means the page never answered; anything else named nothing
@@ -668,6 +827,7 @@ async function resolveReleaseCandidates(
   return selectReleaseCandidates(parsed, extractedCandidates, overrides, {
     artworkUrl: scraped?.imageUrl ?? null,
     sourceNote,
+    listicle: scraped?.listicle === true,
   });
 }
 
