@@ -78,6 +78,7 @@ function matchedIds(overrides: Record<string, unknown> = {}) {
     label: "Bronze",
     country: "GB",
     catalogueNumber: "BRON 511",
+    itemType: null,
     confidence: 0.95,
     ...overrides,
   };
@@ -302,6 +303,57 @@ describe("lookupResolutionForItem", () => {
     expect(row.discogsReleaseId).toBe(987654);
     expect(row.musicbrainzReleaseId).toBeNull();
     expect(row.resolutionStatus).toBeNull();
+  });
+
+  test("MB secondary types correct the filing: a DJ-mix album becomes a mix", async () => {
+    const item = await createRow({
+      artistName: "Djrum",
+      title: "DJ-Kicks",
+      itemType: "album",
+    });
+    resolveRelease.mockResolvedValueOnce({
+      status: "matched",
+      ids: matchedIds({ itemType: "mix" }),
+    });
+
+    await lookupResolutionForItem(item.id);
+
+    const [row] = await db.select().from(musicItems).where(eq(musicItems.id, item.id));
+    expect(row.itemType).toBe("mix");
+  });
+
+  test("a Compilation becomes a compilation whatever its primary type claims", async () => {
+    const item = await createRow({
+      artistName: "Various Artists",
+      title: "Mzansi Bass",
+      itemType: "album",
+    });
+    resolveRelease.mockResolvedValueOnce({
+      status: "matched",
+      ids: matchedIds({ itemType: "compilation" }),
+    });
+
+    await lookupResolutionForItem(item.id);
+
+    const [row] = await db.select().from(musicItems).where(eq(musicItems.id, item.id));
+    expect(row.itemType).toBe("compilation");
+  });
+
+  test("an album/EP verdict is not a correction — the row keeps its own type", async () => {
+    const item = await createRow({
+      artistName: "The Field",
+      title: "Now You Exist EP",
+      itemType: "ep",
+    });
+    resolveRelease.mockResolvedValueOnce({
+      status: "matched",
+      ids: matchedIds({ itemType: "album" }),
+    });
+
+    await lookupResolutionForItem(item.id);
+
+    const [row] = await db.select().from(musicItems).where(eq(musicItems.id, item.id));
+    expect(row.itemType).toBe("ep");
   });
 
   test("answers not_found for a release that doesn't exist", async () => {

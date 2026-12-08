@@ -647,12 +647,24 @@ function buildReleaseQuery({
 const ITEM_TYPES = new Set<ItemType>(["album", "ep", "single", "track", "mix", "compilation"]);
 
 /**
- * MusicBrainz primary types map onto our item types where they overlap.
+ * MusicBrainz types map onto our item types where they overlap.
+ *
+ * The secondary types carry the corrections the primary type can't say: a
+ * "DJ-mix" or "Mixtape/Street" album is a mix (see `ITEM_TYPE_DEFINITIONS`),
+ * and a "Compilation" is a various-artists collection whatever its primary
+ * type claims. Without them MusicBrainz could never produce "mix" and a
+ * misfiled album stayed album.
  *
  * Lives here rather than in `release-alerts` — which is where it started — so
  * that parsing a search result does not drag the database module in with it.
  */
-export function itemTypeForReleaseGroup(primaryType: string | null): ItemType {
+export function itemTypeForReleaseGroup(
+  primaryType: string | null,
+  secondaryTypes: string[] = [],
+): ItemType {
+  const secondary = secondaryTypes.map((type) => type.toLowerCase());
+  if (secondary.some((type) => type === "dj-mix" || type === "mixtape/street")) return "mix";
+  if (secondary.includes("compilation")) return "compilation";
   const candidate = primaryType?.toLowerCase();
   return candidate && ITEM_TYPES.has(candidate as ItemType) ? (candidate as ItemType) : "album";
 }
@@ -687,8 +699,13 @@ function parseSearchCandidate(raw: unknown): MbReleaseCandidate | null {
   if (typeof release.id !== "string") return null;
 
   const { name, id: artistId } = parseArtistCredit(release["artist-credit"]);
-  const group = release["release-group"] as { id?: unknown; "primary-type"?: unknown } | undefined;
+  const group = release["release-group"] as
+    | { id?: unknown; "primary-type"?: unknown; "secondary-types"?: unknown }
+    | undefined;
   const { label, catalogueNumber } = parseLabelInfo(release["label-info"]);
+  const secondaryTypes = Array.isArray(group?.["secondary-types"])
+    ? group["secondary-types"].filter((type): type is string => typeof type === "string")
+    : [];
 
   return {
     id: release.id,
@@ -702,6 +719,7 @@ function parseSearchCandidate(raw: unknown): MbReleaseCandidate | null {
     catalogueNumber,
     itemType: itemTypeForReleaseGroup(
       typeof group?.["primary-type"] === "string" ? group["primary-type"] : null,
+      secondaryTypes,
     ),
     score: typeof release.score === "number" ? release.score : 0,
   };

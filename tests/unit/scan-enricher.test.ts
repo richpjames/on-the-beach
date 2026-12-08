@@ -17,6 +17,7 @@ const resolvedIds = {
   label: "Parlophone",
   country: "GB",
   catalogueNumber: "CDPUSH45",
+  itemType: "album" as const,
   confidence: 0.93,
 };
 
