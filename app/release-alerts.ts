@@ -370,6 +370,7 @@ export async function acceptAlert(
       title: artistReleases.title,
       mbReleaseGroupId: artistReleases.mbReleaseGroupId,
       primaryType: artistReleases.primaryType,
+      secondaryTypes: artistReleases.secondaryTypes,
       firstReleaseDate: artistReleases.firstReleaseDate,
       firstReleaseYear: artistReleases.firstReleaseYear,
     })
@@ -423,7 +424,12 @@ export async function acceptAlert(
       {
         title: alert.title,
         artistName: alert.artistName,
-        itemType: itemTypeForReleaseGroup(alert.primaryType),
+        // The secondary types carry the corrections the primary type can't
+        // say — a DJ-mix album is a mix, a Compilation is a compilation.
+        itemType: itemTypeForReleaseGroup(
+          alert.primaryType,
+          parseSecondaryTypes(alert.secondaryTypes),
+        ),
         listenStatus: "to-listen",
         year: alert.firstReleaseYear ?? undefined,
         // The watcher already knows the work's group id — carry it so the

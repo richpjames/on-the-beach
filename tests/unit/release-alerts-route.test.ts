@@ -109,6 +109,21 @@ describe("itemTypeForReleaseGroup", () => {
     expect(itemTypeForReleaseGroup("Broadcast")).toBe("album");
     expect(itemTypeForReleaseGroup(null)).toBe("album");
   });
+
+  test("secondary types correct what the primary type can't say", () => {
+    // A DJ-mix is a mix whatever its primary type claims — the correction
+    // that lets MusicBrainz produce "mix" at all.
+    expect(itemTypeForReleaseGroup("Album", ["DJ-mix"])).toBe("mix");
+    expect(itemTypeForReleaseGroup("Album", ["Mixtape/Street"])).toBe("mix");
+    expect(itemTypeForReleaseGroup("Album", ["Compilation"])).toBe("compilation");
+    expect(itemTypeForReleaseGroup("EP", ["Compilation"])).toBe("compilation");
+    // A mix wins over a compilation when both are present.
+    expect(itemTypeForReleaseGroup("Album", ["Compilation", "DJ-mix"])).toBe("mix");
+    // Case-insensitive, and unrelated secondary types change nothing.
+    expect(itemTypeForReleaseGroup("Album", ["dj-mix"])).toBe("mix");
+    expect(itemTypeForReleaseGroup("Album", ["Remix"])).toBe("album");
+    expect(itemTypeForReleaseGroup("EP", ["Live"])).toBe("ep");
+  });
 });
 
 describe("GET /api/release-alerts", () => {

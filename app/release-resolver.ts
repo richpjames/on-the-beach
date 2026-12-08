@@ -736,6 +736,13 @@ export interface ResolvedIds {
   label: string | null;
   country: string | null;
   catalogueNumber: string | null;
+  /**
+   * The item type MusicBrainz's release group says the record is — secondary
+   * types included, so a DJ-mix album reads "mix" and a Compilation reads
+   * "compilation". Null when MusicBrainz didn't answer: Discogs formats are
+   * not release-group types, and a format string is not a correction.
+   */
+  itemType: ItemType | null;
   confidence: number;
 }
 
@@ -1134,6 +1141,7 @@ export async function resolveRelease(
     label: dc?.label ?? mb?.label ?? null,
     country: dc?.country ?? mb?.country ?? null,
     catalogueNumber: dc?.catalogueNumber ?? mb?.catalogueNumber ?? null,
+    itemType: mb?.itemType ?? null,
     confidence: Math.max(
       discogs.kind === "found" ? discogs.confidence : 0,
       musicbrainz.kind === "found" ? musicbrainz.confidence : 0,

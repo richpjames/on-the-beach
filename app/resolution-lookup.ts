@@ -124,6 +124,12 @@ export function resolutionSkipReason(item: ItemForResolution): ResolutionSkipRea
  * stamped on every verdict so the row stops (or, for `failed`, stays)
  * eligible. `updatedAt` is untouched — a metadata lookup is not an edit.
  *
+ * MusicBrainz's secondary types correct the filing where the primary type
+ * can't say it: a DJ-mix album is a mix, a Compilation is a compilation (see
+ * `itemTypeForReleaseGroup`). Only those two corrections ride the write — an
+ * album/EP/single verdict from the catalogue is not evidence against the type
+ * the page or the scan read off the record itself.
+ *
  * The write re-asserts no-release-ids eligibility: a row that gained ids from
  * another path while the resolver was asking keeps them — this update simply
  * matches nothing. Shared by the on-view lookup and the backfill sweep.
@@ -138,6 +144,8 @@ export async function writeResolutionOutcome(
     ids?.musicbrainzArtistId && !row.musicbrainzArtistId
       ? { musicbrainzArtistId: ids.musicbrainzArtistId }
       : {};
+  const itemTypeWrite =
+    ids?.itemType === "mix" || ids?.itemType === "compilation" ? { itemType: ids.itemType } : {};
   const written = await db
     .update(musicItems)
     .set({
@@ -146,6 +154,7 @@ export async function writeResolutionOutcome(
         ? { musicbrainzReleaseGroupId: ids.musicbrainzReleaseGroupId }
         : {}),
       ...artistIdWrite,
+      ...itemTypeWrite,
       ...(ids?.discogsReleaseId ? { discogsReleaseId: ids.discogsReleaseId } : {}),
       ...(ids?.discogsMasterId ? { discogsMasterId: ids.discogsMasterId } : {}),
       resolutionStatus: outcome.status,
