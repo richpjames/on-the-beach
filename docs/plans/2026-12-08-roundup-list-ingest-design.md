@@ -31,9 +31,9 @@ link/notes handling.
   the roundup URL remains primary.
 - **Save all store links** found per entry (Apple, Bandcamp, Spotify, Tidal,
   Amazon, Rough Trade…); unmodeled hosts save with a null source.
-- **Deterministic extraction first**; per-entry Mistral as the generic fallback,
-  concurrency-capped. **~10 min scrape cache** between the 409 and the re-post.
-  **20 s fetch budget** with "Reading the list…" progress.
+- **Deterministic extraction first**; a per-entry model call as the generic
+  fallback, concurrency-capped. **~10 min scrape cache** between the 409 and the
+  re-post. **20 s fetch budget** with "Reading the list…" progress.
 - **Notes**: all prose paragraphs, verbatim, no cap; order
   **description — user's share note — From {title} (url)** (provenance last).
   Notes-as-array deferred.
@@ -101,10 +101,11 @@ New roundup extractor beside `link-extractor.ts`:
   so "A: X: Y" titles survive) → prose paragraphs → store-link anchors →
   figure `img` + caption. Pitchfork's current markup parses with **zero LLM**:
   exact prose, exact links, exact art.
-- **Per-entry Mistral fallback** when the split can't read an entry or the site
+- **Per-entry model fallback** when the split can't read an entry or the site
   has no recognizable structure: one small call per entry returning
-  `{artist, title, itemType, description}`, `temperature: 0`, `json_object`,
-  concurrency cap ~5, reusing `MISTRAL_API_KEY` / `MISTRAL_LINK_MODEL`.
+  `{artist, title, itemType, description}`, `temperature: 0`,
+  concurrency cap ~5, through the shared AI seam (`completeJsonPrompt`, feature
+  `link`) so whichever provider/model the environment names answers.
   `description` is a verbatim contiguous block scoped to the entry, **null when
   the page offers none** — a sentence merely mentioning a release in flowing
   prose is not a description. No key → deterministic-only; a failed entry
@@ -163,8 +164,8 @@ page-level `year`/`genre` inference results and the listicle flag.
 
 ### 3. Cache between picker and Add (`app/`)
 
-The re-post re-scrapes from scratch today — with per-entry Mistral that's 30
-calls twice. New in-memory cache keyed by normalized URL, **TTL ~10 min**,
+The re-post re-scrapes from scratch today — with a per-entry model call that's
+30 calls twice. New in-memory cache keyed by normalized URL, **TTL ~10 min**,
 bounded (~50 entries, oldest evicted), storing the `ScrapedMetadata`. The 409
 pass populates it; the re-post hits it. Candidate ids are deterministic
 (index + slug), so a selection usually survives even a cache miss; stale ids

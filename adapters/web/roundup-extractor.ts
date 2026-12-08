@@ -4,7 +4,7 @@
  *
  * Deterministic first — Pitchfork's current markup (and any page that separates
  * entries with `<hr>` or repeats "Artist: Title" headings) parses with zero LLM:
- * exact prose, exact links, exact art. A per-entry Mistral fallback recovers
+ * exact prose, exact links, exact art. A per-entry model fallback recovers
  * entries the split can't read, concurrency-capped; a failed entry degrades
  * alone, not the whole page.
  *
@@ -14,13 +14,14 @@
  * qualifies — those keep the generic flow. See the design doc
  * `docs/plans/2026-12-08-roundup-list-ingest-design.md`.
  */
-import { Mistral } from "@mistralai/mistralai";
 import type { ItemType, SourceName, StoreLink } from "../../domain/types";
 import { structuralItemType } from "../../domain/item-types";
 import { hostSourceForUrl, stripTrackingParams } from "../../domain/host-source";
 import { appleMusicAlbumUrl } from "../../domain/apple-music";
 import { isAtLeastASentence } from "../../domain/link-sources";
 import { inferGenreFromTitle, inferYearFromTitle } from "../../domain/roundup";
+import { completeJsonPrompt } from "../ai/complete";
+import { isAiConfigured } from "../ai/config";
 import { parseUrl } from "../registry";
 import { decodeHtmlEntities, type OgData, type ScrapedMetadata } from "./html-metadata";
 import { buildCandidateId, type ExtractedReleaseCandidate } from "./link-extractor";
@@ -34,7 +35,6 @@ const FALLBACK_CONCURRENCY = 5;
 /** Bound the fallback so a malformed page can't fan out without limit. */
 const MAX_FALLBACK_ENTRIES = 40;
 
-const DEFAULT_LINK_MODEL = "mistral-small-latest";
 const MAX_ENTRY_TEXT_CHARS = 6_000;
 
 /** One parsed entry. `description` is null when the page offers no scoped prose. */
@@ -115,9 +115,20 @@ function hrSegments(cleaned: string): string[] {
 }
 
 /**
+ * A figure or standalone rank number sitting immediately above a heading —
+ * the lead block of the entry that heading names, not the previous entry's.
+ * The figure body is tempered so one figure's match can never stretch across
+ * another figure's opening and swallow the entries between.
+ */
+const LEAD_BLOCK_PATTERN =
+  /(?:<figure\b[^>]*>(?:(?!<figure\b)[\s\S])*?<\/figure>|<(?:div|h[1-6])\b[^>]*>\s*#?\d{1,3}[.)]?\s*<\/(?:div|h[1-6])>|\s)+$/i;
+
+/**
  * Heading-driven split for pages without `<hr>` separators: each "Artist: Title"
  * h2/h3 starts an entry that runs to the next such heading. The colon structure
- * is what marks a heading as release-naming rather than a section title.
+ * is what marks a heading as release-naming rather than a section title. A
+ * figure or rank placed above its heading is pulled back into its own segment,
+ * so art and rank stay with the release they belong to.
  */
 function headingSegments(cleaned: string): string[] {
   const starts: number[] = [];
@@ -128,9 +139,13 @@ function headingSegments(cleaned: string): string[] {
     starts.push(m.index ?? 0);
   }
   if (starts.length < 2) return [];
+  const extended = starts.map((start) => {
+    const lead = cleaned.slice(0, start).match(LEAD_BLOCK_PATTERN);
+    return lead ? start - lead[0].length : start;
+  });
   const segments: string[] = [];
-  for (let i = 0; i < starts.length; i += 1) {
-    segments.push(cleaned.slice(starts[i], starts[i + 1] ?? cleaned.length));
+  for (let i = 0; i < extended.length; i += 1) {
+    segments.push(cleaned.slice(extended[i], extended[i + 1] ?? cleaned.length));
   }
   return segments;
 }
@@ -328,7 +343,7 @@ export function parseRoundupEntry(segment: string, pageUrl: string): RoundupEntr
 }
 
 // ---------------------------------------------------------------------------
-// Per-entry Mistral fallback
+// Per-entry model fallback
 // ---------------------------------------------------------------------------
 
 const ROUNDUP_ENTRY_PROMPT =
@@ -396,31 +411,16 @@ function normalizeItemType(value: unknown): ItemType | undefined {
 }
 
 async function recoverEntry(blockText: string, pageUrl: string): Promise<RoundupEntry | null> {
-  const apiKey = process.env.MISTRAL_API_KEY;
-  if (!apiKey) return null;
+  if (!isAiConfigured()) return null;
   const snippet = blockText.trim().slice(0, MAX_ENTRY_TEXT_CHARS);
   if (!snippet) return null;
-  const client = new Mistral({ apiKey });
-  const model = process.env.MISTRAL_LINK_MODEL?.trim() || DEFAULT_LINK_MODEL;
   try {
-    const response = await client.chat.complete({
-      model,
-      temperature: 0,
-      responseFormat: { type: "json_object" },
-      messages: [
-        {
-          role: "user",
-          content: [
-            {
-              type: "text",
-              text: `${ROUNDUP_ENTRY_PROMPT}\n\nURL: ${pageUrl}\n\nEntry:\n${snippet}`,
-            },
-          ],
-        },
-      ],
-    });
-    const content = response.choices[0]?.message?.content;
-    const text = typeof content === "string" ? content : null;
+    // The shared AI seam: whichever provider/model the environment names,
+    // temperature 0, no retries — a failed entry degrades alone below.
+    const text = await completeJsonPrompt(
+      "link",
+      `${ROUNDUP_ENTRY_PROMPT}\n\nURL: ${pageUrl}\n\nEntry:\n${snippet}`,
+    );
     if (!text) return null;
     const parsed = parseLlmEntry(text);
     if (!parsed?.title) return null;
@@ -461,7 +461,7 @@ async function recoverEntries(blocks: string[], pageUrl: string): Promise<(Round
 // ---------------------------------------------------------------------------
 
 /**
- * Read a page's roundup entries: deterministic split first, per-entry Mistral
+ * Read a page's roundup entries: deterministic split first, per-entry model
  * fallback for blocks the split can't read (only when some structure was found,
  * so a structureless page costs nothing here). The listicle gate counts entries
  * whose scoped prose reads as at least a sentence.
@@ -488,7 +488,7 @@ export async function extractRoundup(html: string, pageUrl: string): Promise<Rou
   // Per-entry fallback only once some structure was recognised — a page with no
   // entries at all is left to the caller's whole-page extraction. Recovered
   // entries go back into their own slot so article order is preserved.
-  if (entries.length >= 1 && process.env.MISTRAL_API_KEY) {
+  if (entries.length >= 1 && isAiConfigured()) {
     const failedIdx = parsed
       .map((p, index) => ({ p, index }))
       .filter(({ p }) => !p.entry && textOf(p.segment).length > 80)

@@ -6,6 +6,7 @@ import { scrapePitchfork } from "../../adapters/pitchfork";
 // creator-facing file so nothing leaks into the next one.
 const ENV_BEFORE = {
   MISTRAL_API_KEY: process.env.MISTRAL_API_KEY,
+  AI_API_KEY: process.env.AI_API_KEY,
   OTB_DISABLE_EXTERNAL_LOOKUPS: process.env.OTB_DISABLE_EXTERNAL_LOOKUPS,
 };
 process.env.MISTRAL_API_KEY = "test-key";

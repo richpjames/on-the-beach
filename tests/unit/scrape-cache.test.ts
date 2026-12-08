@@ -13,6 +13,7 @@ import type { ScrapedMetadata } from "../../adapters/web/html-metadata";
 // and restore the env afterwards so nothing leaks into the next test file.
 const ENV_BEFORE = {
   MISTRAL_API_KEY: process.env.MISTRAL_API_KEY,
+  AI_API_KEY: process.env.AI_API_KEY,
   OTB_DISABLE_EXTERNAL_LOOKUPS: process.env.OTB_DISABLE_EXTERNAL_LOOKUPS,
 };
 process.env.MISTRAL_API_KEY = "test-key";
@@ -77,7 +78,7 @@ describe("scrape cache — TTL and eviction", () => {
   });
 });
 
-/** The shape `@mistralai/mistralai` expects back from chat.complete. */
+/** The chat-completion shape the AI SDK's providers expect back. */
 function mockChatCompletionResponse(content: string): Response {
   return new Response(
     JSON.stringify({

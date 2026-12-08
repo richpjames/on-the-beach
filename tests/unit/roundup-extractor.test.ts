@@ -12,6 +12,7 @@ import { parseOgTags } from "../../adapters/web/html-metadata";
 // restore it afterwards so nothing leaks into the next test file.
 const ENV_BEFORE = {
   MISTRAL_API_KEY: process.env.MISTRAL_API_KEY,
+  AI_API_KEY: process.env.AI_API_KEY,
   OTB_DISABLE_EXTERNAL_LOOKUPS: process.env.OTB_DISABLE_EXTERNAL_LOOKUPS,
 };
 process.env.MISTRAL_API_KEY = "test-key";
@@ -36,7 +37,7 @@ async function fixtureHtml(): Promise<string> {
   ).text();
 }
 
-/** The shape `@mistralai/mistralai` expects back from chat.complete. */
+/** The chat-completion shape the AI SDK's providers expect back. */
 function mockChatCompletionResponse(content: string): Response {
   return new Response(
     JSON.stringify({
@@ -240,6 +241,26 @@ describe("extractRoundup — structure gates, prose distinguishes", () => {
     expect(listicle).toBe(true);
   });
 
+  test("a figure and rank above their heading stay with their own entry on the no-hr path", async () => {
+    const html = `<html><body>
+      <figure><img src="https://media.example.com/one.jpg"/><p>Label One</p></figure>
+      <div>1.</div>
+      <h2>Artist One: Album One</h2><p>A brilliant record. Truly special.</p>
+      <figure><img src="https://media.example.com/two.jpg"/><p>Label Two</p></figure>
+      <div>2.</div>
+      <h2>Artist Two: Album Two</h2><p>Another standout release. A joy.</p>
+    </body></html>`;
+    const { entries, listicle } = await extractRoundup(html, PAGE);
+    expect(entries).toHaveLength(2);
+    expect(listicle).toBe(true);
+    expect(entries[0]!.artworkUrl).toBe("https://media.example.com/one.jpg");
+    expect(entries[0]!.label).toBe("Label One");
+    expect(entries[0]!.rank).toBe(1);
+    expect(entries[1]!.artworkUrl).toBe("https://media.example.com/two.jpg");
+    expect(entries[1]!.label).toBe("Label Two");
+    expect(entries[1]!.rank).toBe(2);
+  });
+
   test("section headings without colons are not release headings", async () => {
     const html = `<html><body>
       <h2>Introduction</h2><p>A long essay about the year in music. Many words.</p>
@@ -395,7 +416,7 @@ describe("parseRoundupEntry — links and art details", () => {
   });
 });
 
-describe("extractRoundup — per-entry Mistral fallback", () => {
+describe("extractRoundup — per-entry model fallback", () => {
   const PAGE = "https://example.com/best-of";
 
   /** One parseable entry, one block the split can't read (no heading, real text). */
@@ -407,7 +428,7 @@ describe("extractRoundup — per-entry Mistral fallback", () => {
     <hr/>
   </body></html>`;
 
-  test("a failed block is recovered by one small call, temperature 0, json_object", async () => {
+  test("a failed block is recovered by one small call at temperature 0", async () => {
     const fetchSpy = spyOn(globalThis, "fetch");
     fetchSpy.mockResolvedValueOnce(
       mockChatCompletionResponse(
@@ -422,11 +443,11 @@ describe("extractRoundup — per-entry Mistral fallback", () => {
     expect(entries[1]!.title).toBe("Album Two");
     expect(fetchSpy).toHaveBeenCalledTimes(1);
 
-    // The SDK hands fetch a Request object, not (url, init).
-    const request = fetchSpy.mock.calls[0]![0] as Request;
-    const body = JSON.parse(await request.text()) as Record<string, unknown>;
+    // The AI seam posts to the provider's chat-completions endpoint.
+    const [requestUrl, init] = fetchSpy.mock.calls[0] as [string, RequestInit];
+    expect(requestUrl).toContain("/chat/completions");
+    const body = JSON.parse(String(init.body)) as Record<string, unknown>;
     expect(body.temperature).toBe(0);
-    expect(body.response_format).toEqual({ type: "json_object" });
   });
 
   test("a failed entry degrades alone — the page's other entries still stand", async () => {
@@ -467,7 +488,9 @@ describe("extractRoundup — per-entry Mistral fallback", () => {
 
   test("no key means deterministic-only — no fallback calls", async () => {
     const keyBefore = process.env.MISTRAL_API_KEY;
+    const aiKeyBefore = process.env.AI_API_KEY;
     delete process.env.MISTRAL_API_KEY;
+    delete process.env.AI_API_KEY;
     try {
       const fetchSpy = spyOn(globalThis, "fetch");
       const { entries } = await extractRoundup(MIXED_PAGE, PAGE);
@@ -475,6 +498,7 @@ describe("extractRoundup — per-entry Mistral fallback", () => {
       expect(fetchSpy).not.toHaveBeenCalled();
     } finally {
       process.env.MISTRAL_API_KEY = keyBefore;
+      process.env.AI_API_KEY = aiKeyBefore;
     }
   });
 
