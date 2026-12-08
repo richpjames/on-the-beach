@@ -6,6 +6,16 @@
 // runs (UNIQUE constraints) and polluting dev data.
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { beforeEach } from "bun:test";
+import { clearScrapeCache } from "../../app/scrape-cache";
+
+// The scrape cache is process-wide, and several files scrape the same fixture
+// URL with different mocked answers — one file's cached scrape would otherwise
+// be served to the next file's test. Every test starts with an empty cache;
+// the 409→re-post pair a cache test exercises happens inside one test.
+beforeEach(() => {
+  clearScrapeCache();
+});
 
 if (!process.env.DATABASE_PATH) {
   process.env.DATABASE_PATH = join(

@@ -9,6 +9,7 @@ import {
   stacks,
 } from "../adapters/db/schema";
 import { normalize, capitalize } from "../domain/text";
+import { isVariousArtistsName } from "../domain/item-types";
 import { enrichSecondaryLinkInBackground } from "./secondary-link-enrichment";
 import { enrichNotesInBackground } from "./notes-enrichment";
 import { fetchSuggestionInBackground } from "./suggestions";
@@ -141,26 +142,75 @@ export async function findDuplicateItems(
   return items.filter((item): item is MusicItemFull => item !== null);
 }
 
-/** Look up an existing artist by normalized name, or create a new one. */
+/**
+ * Look up an existing artist by normalized name, or create a new one.
+ *
+ * The canonical Various Artists row is pinned `muted`: a compilation is filed
+ * under it, but artist-watch must never resolve or poll "Various Artists" —
+ * there is no one band to watch. The pin is enforced on existing rows too, so
+ * a VA row created before this rule still ends up muted.
+ */
 export async function getOrCreateArtist(name: string): Promise<number> {
   const normalizedName = normalize(name);
+  const isVariousArtists = isVariousArtistsName(name);
 
   const existing = await db
-    .select({ id: artists.id })
+    .select({ id: artists.id, followState: artists.followState })
     .from(artists)
     .where(eq(artists.normalizedName, normalizedName))
     .limit(1);
 
   if (existing[0]) {
+    if (isVariousArtists && existing[0].followState !== "muted") {
+      await db.update(artists).set({ followState: "muted" }).where(eq(artists.id, existing[0].id));
+    }
     return existing[0].id;
   }
 
   const [created] = await db
     .insert(artists)
-    .values({ name: capitalize(name), normalizedName })
+    .values({
+      name: capitalize(name),
+      normalizedName,
+      ...(isVariousArtists ? { followState: "muted" } : {}),
+    })
     .returning({ id: artists.id });
 
   return created.id;
+}
+
+/**
+ * Resolve-or-create the `sources` row for a hostname source — the site an
+ * unmodelled page belongs to ("stereogum"). The display name is the site's own
+ * name for itself (`og:site_name`) when the scrape carried one, else the
+ * capitalized label. Capabilities stay inert (the schema's all-false defaults):
+ * an unclassified source promises nothing until a migration classifies it.
+ *
+ * The insert is conflict-tolerant and followed by a re-select: two concurrent
+ * creates of the same hostname race to one row, not to an error.
+ */
+export async function getOrCreateSource(name: string, displayName?: string): Promise<number> {
+  const existing = await db
+    .select({ id: sources.id })
+    .from(sources)
+    .where(eq(sources.name, name))
+    .limit(1);
+  if (existing[0]) return existing[0].id;
+
+  await db
+    .insert(sources)
+    .values({ name, displayName: displayName?.trim() || capitalize(name) })
+    .onConflictDoNothing({ target: sources.name });
+
+  const [row] = await db
+    .select({ id: sources.id })
+    .from(sources)
+    .where(eq(sources.name, name))
+    .limit(1);
+  if (!row) {
+    throw new Error(`Failed to create source "${name}"`);
+  }
+  return row.id;
 }
 
 /** Fetch a single full item by its id, including stacks and all links. */
