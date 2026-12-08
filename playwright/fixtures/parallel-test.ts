@@ -32,6 +32,9 @@ export const test = base.extend<{}, WorkerFixtures>({
         // Block server-side calls to external lookup APIs (iTunes etc.) so
         // tests never depend on third-party availability or timing.
         OTB_DISABLE_EXTERNAL_LOOKUPS: "1",
+        // The wire-level share flow (/api/ingest/link) authenticates against
+        // this key; a fixed test value lets specs exercise it end to end.
+        INGEST_API_KEY: "test-ingest-key",
         // MusicKit being configured replaces the Apple Music preview iframe
         // with the SDK transport. Blank any credentials carried over from the
         // surrounding machine so every run sees the same player, like CI does.
