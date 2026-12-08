@@ -331,6 +331,33 @@ describe("extractRoundup — structure gates, prose distinguishes", () => {
     // fallback blocks either.
     expect(fetchSpy).not.toHaveBeenCalled();
   });
+
+  test("masthead, dek and footer stay out of the first and last entry", async () => {
+    const html = `<html><body>
+      <header><nav><a href="https://example.com/about">About</a></nav></header>
+      <h1>The Best Albums</h1><p>A dek about the year's finest records, long enough to read as prose.</p>
+      <h2>Artist One: Album One</h2><p>A brilliant record. Truly special.</p>
+      <hr/>
+      <h2>Artist Two: Album Two</h2><p>Another standout release. A joy.</p>
+      <hr/>
+      <h2>Artist Three: Album Three</h2><p>The third record closes the list.</p>
+      <footer><p>Subscribe to our newsletter for more reviews.</p><a href="https://social.example/us">Social</a><img src="https://media.example.com/logo.png"/></footer>
+    </body></html>`;
+    const { entries, listicle } = await extractRoundup(html, PAGE);
+    expect(entries.map((entry) => entry.artist)).toEqual([
+      "Artist One",
+      "Artist Two",
+      "Artist Three",
+    ]);
+    expect(listicle).toBe(true);
+    // The head slice starts at the first entry, not the masthead or the dek.
+    expect(entries[0]!.description).toBe("A brilliant record. Truly special.");
+    expect(entries[0]!.storeLinks).toEqual([]);
+    // The tail slice carries no footer prose, links or logo art.
+    expect(entries[2]!.description).toBe("The third record closes the list.");
+    expect(entries[2]!.storeLinks).toEqual([]);
+    expect(entries[2]!.artworkUrl).toBeUndefined();
+  });
 });
 
 describe("parseRoundupEntry — links and art details", () => {
@@ -419,12 +446,14 @@ describe("parseRoundupEntry — links and art details", () => {
 describe("extractRoundup — per-entry model fallback", () => {
   const PAGE = "https://example.com/best-of";
 
-  /** One parseable entry, one block the split can't read (no heading, real text). */
+  /** Two parseable entries around one block the split can't read (no heading, real text). */
   const MIXED_PAGE = `<html><body>
     <hr/>
     <h2>Artist One: Album One</h2><p>A brilliant record. Truly special.</p>
     <hr/>
     <div class="entry"><p>Artist Two's Album Two is a stunning piece of work, full of wonder and surprise from start to finish.</p></div>
+    <hr/>
+    <h2>Artist Three: Album Three</h2><p>A third gem, full of surprises and delight.</p>
     <hr/>
   </body></html>`;
 
@@ -437,7 +466,7 @@ describe("extractRoundup — per-entry model fallback", () => {
     );
 
     const { entries, listicle } = await extractRoundup(MIXED_PAGE, PAGE);
-    expect(entries).toHaveLength(2);
+    expect(entries).toHaveLength(3);
     expect(listicle).toBe(true);
     expect(entries[1]!.artist).toBe("Artist Two");
     expect(entries[1]!.title).toBe("Album Two");
@@ -455,9 +484,8 @@ describe("extractRoundup — per-entry model fallback", () => {
     fetchSpy.mockRejectedValueOnce(new Error("provider down"));
 
     const { entries, listicle } = await extractRoundup(MIXED_PAGE, PAGE);
-    expect(entries).toHaveLength(1);
-    expect(entries[0]!.artist).toBe("Artist One");
-    expect(listicle).toBe(false);
+    expect(entries.map((entry) => entry.artist)).toEqual(["Artist One", "Artist Three"]);
+    expect(listicle).toBe(true);
   });
 
   test("recovered entries keep their place in article order", async () => {
@@ -494,7 +522,7 @@ describe("extractRoundup — per-entry model fallback", () => {
     try {
       const fetchSpy = spyOn(globalThis, "fetch");
       const { entries } = await extractRoundup(MIXED_PAGE, PAGE);
-      expect(entries).toHaveLength(1);
+      expect(entries).toHaveLength(2);
       expect(fetchSpy).not.toHaveBeenCalled();
     } finally {
       process.env.MISTRAL_API_KEY = keyBefore;
@@ -512,8 +540,27 @@ describe("extractRoundup — per-entry model fallback", () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
+  test("a single-entry article opens no fallback — one colon heading is not a list", async () => {
+    const html = `<html><body>
+      <hr/>
+      <h2>Introduction</h2><p>A long essay about the year in music, with many words flowing along.</p>
+      <hr/>
+      <h2>The Verdict: A Year of Remarkable Records</h2><p>The year's finest, considered at length. A brilliant record.</p>
+      <hr/>
+      <h2>Conclusion</h2><p>The year ends as it began, and the words keep on flowing here.</p>
+      <hr/>
+    </body></html>`;
+    const fetchSpy = spyOn(globalThis, "fetch");
+    const { entries, listicle } = await extractRoundup(html, PAGE);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]!.title).toBe("A Year of Remarkable Records");
+    expect(listicle).toBe(false);
+    // The other sections are prose, not unreadable entries — no provider spend.
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
   test("fallback calls run concurrency-capped and bounded", async () => {
-    // One readable entry opens the fallback gate; 45 unreadable blocks follow,
+    // Two readable entries open the fallback gate; 45 unreadable blocks follow,
     // and the cap keeps only 40, five at a time.
     const blocks = Array.from(
       { length: 45 },
@@ -522,7 +569,9 @@ describe("extractRoundup — per-entry model fallback", () => {
     ).join("\n<hr/>\n");
     const html = `<html><body><hr/>
       <h2>Artist One: Album One</h2><p>A brilliant record. Truly special.</p>
-      <hr/>\n${blocks}\n<hr/></body></html>`;
+      <hr/>\n${blocks}\n<hr/>
+      <h2>Artist Two: Album Two</h2><p>Another standout release. A joy.</p>
+      <hr/></body></html>`;
 
     let inFlight = 0;
     let maxInFlight = 0;
@@ -541,9 +590,8 @@ describe("extractRoundup — per-entry model fallback", () => {
     const { entries } = await extractRoundup(html, PAGE);
     expect(fetchSpy).toHaveBeenCalledTimes(40);
     expect(maxInFlight).toBeLessThanOrEqual(5);
-    // Every answer named nothing — only the deterministic entry stands.
-    expect(entries).toHaveLength(1);
-    expect(entries[0]!.artist).toBe("Artist One");
+    // Every answer named nothing — only the deterministic entries stand.
+    expect(entries.map((entry) => entry.artist)).toEqual(["Artist One", "Artist Two"]);
   });
 });
 

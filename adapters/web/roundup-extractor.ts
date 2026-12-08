@@ -60,12 +60,14 @@ export interface RoundupExtraction {
 // Small HTML helpers
 // ---------------------------------------------------------------------------
 
+/** Visible content only — scripts, styles and the site's chrome are not entries. */
 function stripNonContent(html: string): string {
   return html
     .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, " ")
     .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, " ")
     .replace(/<noscript\b[^>]*>[\s\S]*?<\/noscript>/gi, " ")
-    .replace(/<svg\b[^>]*>[\s\S]*?<\/svg>/gi, " ");
+    .replace(/<svg\b[^>]*>[\s\S]*?<\/svg>/gi, " ")
+    .replace(/<(header|nav|footer)\b[^>]*>[\s\S]*?<\/\1>/gi, " ");
 }
 
 /** Visible text: tags stripped, entities decoded, whitespace collapsed. */
@@ -102,15 +104,18 @@ function hrSegments(cleaned: string): string[] {
   const segments: string[] = [];
   // The head before the first rule and the tail after the last one count too:
   // a page separating N entries with N-1 rules keeps its first and last entry.
-  // They join the split only when they carry a release-naming heading, so a
-  // page's title/dek and footer never become phantom entries (or fallback calls).
+  // Each joins the split bounded at its own entry's lead block — masthead, dek
+  // and footer stay out — and only when it carries a release-naming heading, so
+  // a page's title/dek and footer never become phantom entries or fallback calls.
   const head = cleaned.slice(0, hrs[0]);
-  if (releaseHeading(head)) segments.push(head);
+  const headStart = releaseHeadingStart(head)?.start;
+  if (headStart !== undefined) segments.push(head.slice(headStart));
   for (let i = 0; i < hrs.length - 1; i += 1) {
     segments.push(cleaned.slice(hrs[i], hrs[i + 1]));
   }
   const tail = cleaned.slice(hrs[hrs.length - 1]);
-  if (releaseHeading(tail)) segments.push(tail);
+  const tailStart = releaseHeadingStart(tail)?.start;
+  if (tailStart !== undefined) segments.push(tail.slice(tailStart));
   return segments;
 }
 
@@ -190,18 +195,26 @@ function figureCaption(figure: string): string | undefined {
 }
 
 /**
- * The first non-numeric h2/h3 that names a release. The colon is the
- * release-naming gate on both splits — "Introduction" heads a section, not a
+ * The first non-numeric h2/h3 that names a release, and where its entry begins
+ * — the heading pulled back over any figure/rank lead block. The colon is the
+ * release-naming gate on both splits: "Introduction" heads a section, not a
  * release, whether or not an `<hr>` set it apart.
  */
-function releaseHeading(segment: string): string | null {
+function releaseHeadingStart(segment: string): { text: string; start: number } | null {
   for (const m of segment.matchAll(/<h([23])\b[^>]*>([\s\S]*?)<\/h\1>/gi)) {
     const text = textOf(m[2] ?? "");
     if (!text || /^#?\d{1,3}[.)]?$/.test(text)) continue;
     if (!text.includes(":")) continue;
-    return text;
+    const start = m.index ?? 0;
+    const lead = segment.slice(0, start).match(LEAD_BLOCK_PATTERN);
+    return { text, start: lead ? start - lead[0].length : start };
   }
   return null;
+}
+
+/** The release name a segment's first release-naming heading carries. */
+function releaseHeading(segment: string): string | null {
+  return releaseHeadingStart(segment)?.text ?? null;
 }
 
 /** A rank from a leading "N." in the heading, or a standalone numeric heading. */
@@ -462,9 +475,9 @@ async function recoverEntries(blocks: string[], pageUrl: string): Promise<(Round
 
 /**
  * Read a page's roundup entries: deterministic split first, per-entry model
- * fallback for blocks the split can't read (only when some structure was found,
- * so a structureless page costs nothing here). The listicle gate counts entries
- * whose scoped prose reads as at least a sentence.
+ * fallback for blocks the split can't read (only once ≥2 entries parsed, so an
+ * ordinary article costs nothing here). The listicle gate counts entries whose
+ * scoped prose reads as at least a sentence.
  */
 export async function extractRoundup(html: string, pageUrl: string): Promise<RoundupExtraction> {
   const cleaned = stripNonContent(html);
@@ -485,10 +498,12 @@ export async function extractRoundup(html: string, pageUrl: string): Promise<Rou
     }
   }
 
-  // Per-entry fallback only once some structure was recognised — a page with no
-  // entries at all is left to the caller's whole-page extraction. Recovered
+  // Per-entry fallback only once the page reads as a list — ≥2 release-headed
+  // entries, the same structure gate listicle mode uses. A long-form article
+  // with one colon-bearing section heading ("The Verdict: …") stays cheap: its
+  // one entry stands and the generic whole-page flow handles the rest. Recovered
   // entries go back into their own slot so article order is preserved.
-  if (entries.length >= 1 && isAiConfigured()) {
+  if (entries.length >= 2 && isAiConfigured()) {
     const failedIdx = parsed
       .map((p, index) => ({ p, index }))
       .filter(({ p }) => !p.entry && textOf(p.segment).length > 80)

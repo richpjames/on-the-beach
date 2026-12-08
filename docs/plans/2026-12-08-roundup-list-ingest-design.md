@@ -101,9 +101,10 @@ New roundup extractor beside `link-extractor.ts`:
   so "A: X: Y" titles survive) → prose paragraphs → store-link anchors →
   figure `img` + caption. Pitchfork's current markup parses with **zero LLM**:
   exact prose, exact links, exact art.
-- **Per-entry model fallback** when the split can't read an entry or the site
-  has no recognizable structure: one small call per entry returning
-  `{artist, title, itemType, description}`, `temperature: 0`,
+- **Per-entry model fallback** for blocks the split can't read, once **≥2
+  entries parsed deterministically** (the listicle structure gate — an ordinary
+  article with one colon-bearing section heading stays cheap): one small call
+  per entry returning `{artist, title, itemType, description}`, `temperature: 0`,
   concurrency cap ~5, through the shared AI seam (`completeJsonPrompt`, feature
   `link`) so whichever provider/model the environment names answers.
   `description` is a verbatim contiguous block scoped to the entry, **null when
