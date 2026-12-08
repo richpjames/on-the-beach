@@ -40,25 +40,25 @@ Open http://localhost:3000.
 
 ## Environment Variables
 
-| Variable                  | Required | Default                | Description                                                                                                                                      |
-| ------------------------- | -------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `DATABASE_PATH`           | No       | `on_the_beach.db`      | Path to the SQLite database file                                                                                                                 |
-| `PORT`                    | No       | `3000`                 | HTTP server port                                                                                                                                 |
-| `UPLOADS_DIR`             | No       | `uploads`              | Directory for uploaded cover images                                                                                                              |
-| `BODY_SIZE_LIMIT`         | No       | `512K` (adapter-node)  | Max request body. The default is smaller than a shared record sleeve, so photo uploads 413 before the route runs — the Docker image sets `4M`.   |
-| `AI_API_KEY`              | No       | —                      | Enables AI cover scanning and unsupported music-link extraction. Falls back to `MISTRAL_API_KEY`.                                                |
-| `AI_PROVIDER`             | No       | `mistral`              | Which AI service answers: `mistral`, `openai-compatible` (Qwen/DashScope, OpenRouter, …) or `anthropic`.                                         |
-| `AI_BASE_URL`             | No       | —                      | API prefix for `openai-compatible` (required there) and Anthropic gateways — everything before `/chat/completions` or `/messages`.               |
-| `AI_SCAN_MODEL`           | No       | `mistral-small-2506`   | Model for cover scanning. Falls back to `MISTRAL_SCAN_MODEL`. OCR-only model ids (no OCR endpoint anymore) fall back to the default chat model.  |
-| `AI_LINK_MODEL`           | No       | `mistral-small-latest` | Model for unsupported music-link extraction. Falls back to `MISTRAL_LINK_MODEL`.                                                                 |
-| `INGEST_API_KEY`          | No       | —                      | Secret token for the HTTP email ingest webhook. Required to enable it.                                                                           |
-| `INGEST_ENABLED`          | No       | `true`                 | Set to `false` to disable the HTTP ingest endpoint without removing the key                                                                      |
-| `ORIGIN`                  | Prod     | —                      | Public origin of the deployment (e.g. `https://otb.example.com`). Used to derive request URLs, the CSRF origin check, and cookie security flags. |
-| `APPLE_MUSIC_TEAM_ID`     | No       | —                      | Apple Developer Team ID. Enables MusicKit full-track playback and catalogue search (all three `APPLE_MUSIC_*` vars required).                    |
-| `APPLE_MUSIC_KEY_ID`      | No       | —                      | MusicKit key identifier for the `.p8` auth key.                                                                                                  |
-| `APPLE_MUSIC_PRIVATE_KEY` | No       | —                      | Contents of the MusicKit `AuthKey_XXXX.p8` (PKCS#8 PEM; `\n`-escaped newlines accepted).                                                         |
-| `APPLE_MUSIC_STOREFRONT`  | No       | `gb`                   | Two-letter storefront code used for Apple Music catalogue search.                                                                                |
-| `YOUTUBE_API_KEY`         | No       | —                      | YouTube Data API v3 key. Enables the YouTube fallback search for releases the active streaming service doesn't carry.                            |
+| Variable                  | Required | Default                | Description                                                                                                                                                    |
+| ------------------------- | -------- | ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DATABASE_PATH`           | No       | `on_the_beach.db`      | Path to the SQLite database file                                                                                                                               |
+| `PORT`                    | No       | `3000`                 | HTTP server port                                                                                                                                               |
+| `UPLOADS_DIR`             | No       | `uploads`              | Directory for uploaded cover images                                                                                                                            |
+| `BODY_SIZE_LIMIT`         | No       | `512K` (adapter-node)  | Max request body. The default is smaller than a shared record sleeve, so photo uploads 413 before the route runs — the Docker image sets `4M`.                 |
+| `AI_API_KEY`              | No       | —                      | Enables AI cover scanning and unsupported music-link extraction. Falls back to `MISTRAL_API_KEY`.                                                              |
+| `AI_PROVIDER`             | No       | `mistral`              | Which AI service answers: `mistral`, `openai-compatible` (Qwen/DashScope, OpenRouter, …) or `anthropic`.                                                       |
+| `AI_BASE_URL`             | No       | —                      | API prefix for `openai-compatible` (required there) and Anthropic gateways — everything before `/chat/completions` or `/messages`.                             |
+| `AI_SCAN_MODEL`           | No       | `mistral-small-2506`   | Model for cover scanning. Falls back to `MISTRAL_SCAN_MODEL`; a legacy OCR-only Mistral model falls back to the default chat model (the OCR endpoint is gone). |
+| `AI_LINK_MODEL`           | No       | `mistral-small-latest` | Model for unsupported music-link extraction. Falls back to `MISTRAL_LINK_MODEL`.                                                                               |
+| `INGEST_API_KEY`          | No       | —                      | Secret token for the HTTP email ingest webhook. Required to enable it.                                                                                         |
+| `INGEST_ENABLED`          | No       | `true`                 | Set to `false` to disable the HTTP ingest endpoint without removing the key                                                                                    |
+| `ORIGIN`                  | Prod     | —                      | Public origin of the deployment (e.g. `https://otb.example.com`). Used to derive request URLs, the CSRF origin check, and cookie security flags.               |
+| `APPLE_MUSIC_TEAM_ID`     | No       | —                      | Apple Developer Team ID. Enables MusicKit full-track playback and catalogue search (all three `APPLE_MUSIC_*` vars required).                                  |
+| `APPLE_MUSIC_KEY_ID`      | No       | —                      | MusicKit key identifier for the `.p8` auth key.                                                                                                                |
+| `APPLE_MUSIC_PRIVATE_KEY` | No       | —                      | Contents of the MusicKit `AuthKey_XXXX.p8` (PKCS#8 PEM; `\n`-escaped newlines accepted).                                                                       |
+| `APPLE_MUSIC_STOREFRONT`  | No       | `gb`                   | Two-letter storefront code used for Apple Music catalogue search.                                                                                              |
+| `YOUTUBE_API_KEY`         | No       | —                      | YouTube Data API v3 key. Enables the YouTube fallback search for releases the active streaming service doesn't carry.                                          |
 
 ## Scripts
 
