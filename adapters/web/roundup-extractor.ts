@@ -98,11 +98,19 @@ function removeFigures(html: string): string {
 
 function hrSegments(cleaned: string): string[] {
   const hrs = [...cleaned.matchAll(/<hr\s*\/?>/gi)].map((m) => m.index ?? 0);
-  if (hrs.length < 3) return [];
+  if (hrs.length < 2) return [];
   const segments: string[] = [];
+  // The head before the first rule and the tail after the last one count too:
+  // a page separating N entries with N-1 rules keeps its first and last entry.
+  // They join the split only when they carry a release-naming heading, so a
+  // page's title/dek and footer never become phantom entries (or fallback calls).
+  const head = cleaned.slice(0, hrs[0]);
+  if (releaseHeading(head)) segments.push(head);
   for (let i = 0; i < hrs.length - 1; i += 1) {
     segments.push(cleaned.slice(hrs[i], hrs[i + 1]));
   }
+  const tail = cleaned.slice(hrs[hrs.length - 1]);
+  if (releaseHeading(tail)) segments.push(tail);
   return segments;
 }
 
@@ -166,11 +174,16 @@ function figureCaption(figure: string): string | undefined {
   return undefined;
 }
 
-/** The first non-numeric h2/h3 — the release name. */
+/**
+ * The first non-numeric h2/h3 that names a release. The colon is the
+ * release-naming gate on both splits — "Introduction" heads a section, not a
+ * release, whether or not an `<hr>` set it apart.
+ */
 function releaseHeading(segment: string): string | null {
   for (const m of segment.matchAll(/<h([23])\b[^>]*>([\s\S]*?)<\/h\1>/gi)) {
     const text = textOf(m[2] ?? "");
     if (!text || /^#?\d{1,3}[.)]?$/.test(text)) continue;
+    if (!text.includes(":")) continue;
     return text;
   }
   return null;
@@ -228,6 +241,7 @@ function entryLinks(
   const noFigures = removeFigures(segment);
   const storeLinks: StoreLink[] = [];
   const seen = new Set<string>();
+  const pageWithoutTracking = stripTrackingParams(pageUrl);
   let contentPageUrl: string | undefined;
 
   for (const m of noFigures.matchAll(ANCHOR_OPEN_PATTERN)) {
@@ -245,8 +259,12 @@ function entryLinks(
     if (url === pageUrl) continue;
 
     if (isSameSite(url, pageUrl)) {
+      // Never the listing itself — a self-link differing only by tracking
+      // params would otherwise be saved as a duplicate of the primary link.
+      const cleanedSameSite = stripTrackingParams(url);
+      if (cleanedSameSite === pageWithoutTracking) continue;
       // The entry's own review/content page stays secondary; the first one wins.
-      if (!contentPageUrl) contentPageUrl = stripTrackingParams(url);
+      if (!contentPageUrl) contentPageUrl = cleanedSameSite;
       continue;
     }
 
@@ -281,13 +299,28 @@ export function parseRoundupEntry(segment: string, pageUrl: string): RoundupEntr
   const prose = entryProse(segment);
   const { storeLinks, contentPageUrl } = entryLinks(segment, pageUrl);
 
+  // Art must be an absolute http(s) URL: lazy-load placeholders (data:) and
+  // root-relative srcs would otherwise be stored verbatim and never render.
+  let artworkUrl: string | undefined;
+  const rawArtwork = figure ? figureArtwork(figure) : undefined;
+  if (rawArtwork) {
+    try {
+      const resolved = new URL(rawArtwork, pageUrl);
+      if (resolved.protocol === "http:" || resolved.protocol === "https:") {
+        artworkUrl = resolved.toString();
+      }
+    } catch {
+      // An unresolvable src is no art at all.
+    }
+  }
+
   return {
     ...(artist ? { artist } : {}),
     title,
     itemType: structuralItemType({ artist, title, text: `${headingText} ${prose.join(" ")}` }),
     ...(rank !== undefined && Number.isFinite(rank) ? { rank } : {}),
     description: prose.length ? prose.join("\n\n") : null,
-    ...(figure ? { artworkUrl: figureArtwork(figure) } : {}),
+    ...(artworkUrl ? { artworkUrl } : {}),
     ...(figure ? { label: figureCaption(figure) } : {}),
     storeLinks,
     ...(contentPageUrl ? { contentPageUrl } : {}),
@@ -411,13 +444,14 @@ async function recoverEntry(blockText: string, pageUrl: string): Promise<Roundup
   }
 }
 
-async function recoverEntries(blocks: string[], pageUrl: string): Promise<RoundupEntry[]> {
+/** One answer per block, in block order — null where the recovery named nothing. */
+async function recoverEntries(blocks: string[], pageUrl: string): Promise<(RoundupEntry | null)[]> {
   const capped = blocks.slice(0, MAX_FALLBACK_ENTRIES);
-  const recovered: RoundupEntry[] = [];
+  const recovered: (RoundupEntry | null)[] = [];
   for (let i = 0; i < capped.length; i += FALLBACK_CONCURRENCY) {
     const batch = capped.slice(i, i + FALLBACK_CONCURRENCY);
     const results = await Promise.all(batch.map((block) => recoverEntry(textOf(block), pageUrl)));
-    for (const entry of results) if (entry) recovered.push(entry);
+    recovered.push(...results);
   }
   return recovered;
 }
@@ -452,13 +486,23 @@ export async function extractRoundup(html: string, pageUrl: string): Promise<Rou
   }
 
   // Per-entry fallback only once some structure was recognised — a page with no
-  // entries at all is left to the caller's whole-page extraction.
+  // entries at all is left to the caller's whole-page extraction. Recovered
+  // entries go back into their own slot so article order is preserved.
   if (entries.length >= 1 && process.env.MISTRAL_API_KEY) {
-    const failed = parsed
-      .filter((p) => !p.entry && textOf(p.segment).length > 80)
-      .map((p) => p.segment);
-    if (failed.length) {
-      entries = [...entries, ...(await recoverEntries(failed, pageUrl))];
+    const failedIdx = parsed
+      .map((p, index) => ({ p, index }))
+      .filter(({ p }) => !p.entry && textOf(p.segment).length > 80)
+      .map(({ index }) => index)
+      .slice(0, MAX_FALLBACK_ENTRIES);
+    if (failedIdx.length) {
+      const recovered = await recoverEntries(
+        failedIdx.map((index) => parsed[index]!.segment),
+        pageUrl,
+      );
+      failedIdx.forEach((index, i) => {
+        parsed[index]!.entry = recovered[i] ?? null;
+      });
+      entries = parsed.flatMap((p) => (p.entry ? [p.entry] : []));
     }
   }
 

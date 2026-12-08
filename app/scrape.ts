@@ -19,6 +19,9 @@ export { UnsupportedMusicLinkError } from "../adapters/web";
 export type { ScrapedMetadata } from "../adapters/web/html-metadata";
 export { clearScrapeCache } from "./scrape-cache";
 
+/** Overlapping shares of one URL ride the same scrape — reading a list is expensive. */
+const inFlightScrapes = new Map<string, Promise<ScrapedMetadata | null>>();
+
 export async function scrapeUrl(
   url: string,
   source: SourceName,
@@ -28,13 +31,25 @@ export async function scrapeUrl(
   const cached = cachedScrape(key);
   if (cached) return cached;
 
-  const metadata =
-    source === "unknown"
-      ? await scrapeUnknownWebPage(url, timeoutMs)
-      : await (SOURCE_SCRAPERS[source] ?? scrapeOgPage)(url, timeoutMs);
+  const pending = inFlightScrapes.get(key);
+  if (pending) return pending;
 
-  if (metadata && (metadata.releases?.length ?? 0) > 1) {
-    storeScrape(key, metadata);
+  const scrape = (async () => {
+    const metadata =
+      source === "unknown"
+        ? await scrapeUnknownWebPage(url, timeoutMs)
+        : await (SOURCE_SCRAPERS[source] ?? scrapeOgPage)(url, timeoutMs);
+
+    if (metadata && (metadata.releases?.length ?? 0) > 1) {
+      storeScrape(key, metadata);
+    }
+    return metadata;
+  })();
+
+  inFlightScrapes.set(key, scrape);
+  try {
+    return await scrape;
+  } finally {
+    inFlightScrapes.delete(key);
   }
-  return metadata;
 }

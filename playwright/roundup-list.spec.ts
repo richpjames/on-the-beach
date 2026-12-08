@@ -33,6 +33,9 @@ test.beforeAll(async () => {
 });
 
 test.afterAll(async () => {
+  // The app's fetch pool keeps keep-alive sockets to the fixture open; destroy
+  // them so close() always completes and worker teardown never stalls.
+  fixtureServer.closeAllConnections();
   await new Promise<void>((resolve, reject) =>
     fixtureServer.close((error) => (error ? reject(error) : resolve())),
   );
