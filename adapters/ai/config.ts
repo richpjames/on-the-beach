@@ -55,14 +55,19 @@ export function getAiModel(feature: AiFeature): string {
     return envValue("AI_LINK_MODEL", "MISTRAL_LINK_MODEL") ?? DEFAULT_LINK_MODEL;
   }
 
-  const model = envValue("AI_SCAN_MODEL", "MISTRAL_SCAN_MODEL") ?? DEFAULT_SCAN_MODEL;
-  // The OCR endpoint is gone, and an OCR-only model id can't answer a chat
-  // call. Deployments configured with one before the switch (the old
-  // MISTRAL_SCAN_MODEL spelling allowed it) fall back to the default chat
-  // model rather than fail every scan silently.
-  if (model.includes("-ocr-")) {
-    console.warn(`[ai] scan model "${model}" is OCR-only; using ${DEFAULT_SCAN_MODEL} instead`);
+  // An explicit model choice is always honoured — other providers have
+  // chat-callable models whose names contain "-ocr-" (qwen-vl-ocr, …).
+  const explicit = envValue("AI_SCAN_MODEL");
+  if (explicit) return explicit;
+
+  const legacy = envValue("MISTRAL_SCAN_MODEL");
+  // Only the legacy Mistral spelling could name an OCR-only model back when
+  // the OCR endpoint existed. That endpoint is gone and an OCR-only id can't
+  // answer a chat call, so normalise it to the default chat model rather
+  // than fail every scan silently.
+  if (legacy?.includes("-ocr-") && getAiProvider() === "mistral") {
+    console.warn(`[ai] scan model "${legacy}" is OCR-only; using ${DEFAULT_SCAN_MODEL} instead`);
     return DEFAULT_SCAN_MODEL;
   }
-  return model;
+  return legacy ?? DEFAULT_SCAN_MODEL;
 }

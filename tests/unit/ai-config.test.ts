@@ -81,16 +81,33 @@ describe("ai config", () => {
     expect(() => getAiProvider()).toThrow('Unknown AI_PROVIDER "not-a-provider"');
   });
 
-  test("an OCR-only scan model falls back to the default chat model", () => {
+  test("a legacy OCR-only Mistral scan model falls back to the default chat model", () => {
     const warn = spyOn(console, "warn").mockImplementation(() => {});
 
     process.env.MISTRAL_SCAN_MODEL = "mistral-ocr-latest";
     expect(getAiModel("scan")).toBe("mistral-small-2506");
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(getAiModel("link")).toBe("mistral-small-latest");
+  });
+
+  test("an explicit AI_SCAN_MODEL is honoured even when it names an OCR model", () => {
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
 
     process.env.AI_SCAN_MODEL = "mistral-ocr-2503";
-    expect(getAiModel("scan")).toBe("mistral-small-2506");
+    expect(getAiModel("scan")).toBe("mistral-ocr-2503");
 
-    expect(warn).toHaveBeenCalledTimes(2);
-    expect(getAiModel("link")).toBe("mistral-small-latest");
+    process.env.AI_PROVIDER = "openai-compatible";
+    process.env.AI_SCAN_MODEL = "qwen-vl-ocr-latest";
+    expect(getAiModel("scan")).toBe("qwen-vl-ocr-latest");
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  test("the OCR fallback is Mistral knowledge: other providers keep their -ocr- models", () => {
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+
+    process.env.AI_PROVIDER = "openai-compatible";
+    process.env.MISTRAL_SCAN_MODEL = "qwen-vl-ocr-latest";
+    expect(getAiModel("scan")).toBe("qwen-vl-ocr-latest");
+    expect(warn).not.toHaveBeenCalled();
   });
 });
