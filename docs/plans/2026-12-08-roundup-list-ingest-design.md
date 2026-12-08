@@ -83,8 +83,10 @@ short-circuit.
   capabilities or listing key (the `ebay.com.de` lesson).
 - At insert, the creator resolves-or-creates the `sources` row
   (`getOrCreateSource`): `displayName` from `og:site_name` when the scrape has
-  one, else the capitalized name; capabilities **inert** (all false — the
-  schema's stated convention for unclassified sources; correctable later by
+  one and the link's host is the page's own — a candidate pointing at another
+  site (a label's shop) never borrows the listing's name, which is only written
+  at creation — else the capitalized name; capabilities **inert** (all false —
+  the schema's stated convention for unclassified sources; correctable later by
   migration, like `drizzle/0016_great_sandman.sql`).
 - DB-facing types that read `sources.name` widen to `string` (`Source.name`,
   `MusicItemFull.primary_source`, …). Clients already cope: the release page

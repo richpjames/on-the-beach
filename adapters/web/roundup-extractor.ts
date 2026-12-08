@@ -129,13 +129,11 @@ const LEAD_BLOCK_PATTERN =
   /(?:<figure\b[^>]*>(?:(?!<figure\b)[\s\S])*?<\/figure>|<(?:div|h[1-6])\b[^>]*>\s*#?\d{1,3}[.)]?\s*<\/(?:div|h[1-6])>|\s)+$/i;
 
 /**
- * Heading-driven split for pages without `<hr>` separators: each "Artist: Title"
- * h2/h3 starts an entry that runs to the next such heading. The colon structure
- * is what marks a heading as release-naming rather than a section title. A
- * figure or rank placed above its heading is pulled back into its own segment,
- * so art and rank stay with the release they belong to.
+ * Every release-naming h2/h3's offset. The colon structure is what marks a
+ * heading as release-naming rather than a section title; a bare number is a
+ * rank, not a name.
  */
-function headingSegments(cleaned: string): string[] {
+function releaseHeadingStarts(cleaned: string): number[] {
   const starts: number[] = [];
   for (const m of cleaned.matchAll(/<h([23])\b[^>]*>([\s\S]*?)<\/h\1>/gi)) {
     const text = textOf(m[2] ?? "");
@@ -143,6 +141,16 @@ function headingSegments(cleaned: string): string[] {
     if (!text.includes(":")) continue;
     starts.push(m.index ?? 0);
   }
+  return starts;
+}
+
+/**
+ * Heading-driven split for pages whose rules don't separate every entry: each
+ * "Artist: Title" h2/h3 starts an entry that runs to the next such heading. A
+ * figure or rank placed above its heading is pulled back into its own segment,
+ * so art and rank stay with the release they belong to.
+ */
+function headingSegments(cleaned: string, starts: number[]): string[] {
   if (starts.length < 2) return [];
   const extended = starts.map((start) => {
     const lead = cleaned.slice(0, start).match(LEAD_BLOCK_PATTERN);
@@ -489,8 +497,14 @@ export async function extractRoundup(html: string, pageUrl: string): Promise<Rou
   let parsed = segments.map((segment) => ({ segment, entry: parseRoundupEntry(segment, pageUrl) }));
   let entries = parsed.flatMap((p) => (p.entry ? [p.entry] : []));
 
-  if (entries.length < 2) {
-    const headingParsed = headingSegments(cleaned).map((segment) => ({
+  // The heading split gets a chance whenever the rule split may have missed
+  // entries: fewer than two parsed, or more release-naming headings on the page
+  // than entries read. Rules sparser than headings — one after the intro, one
+  // mid-list, one before the footer — leave each span offering only its first
+  // heading, so the rest of the list would never reach the picker.
+  const headingStarts = releaseHeadingStarts(cleaned);
+  if (entries.length < 2 || headingStarts.length > entries.length) {
+    const headingParsed = headingSegments(cleaned, headingStarts).map((segment) => ({
       segment,
       entry: parseRoundupEntry(segment, pageUrl),
     }));
