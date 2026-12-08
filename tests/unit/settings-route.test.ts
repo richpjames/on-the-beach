@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { Hono } from "hono";
 import { createSettingsRoutes } from "../../server/routes/settings";
@@ -35,6 +35,18 @@ beforeEach(async () => {
 
 afterEach(() => {
   delete process.env.OTB_DISABLE_EXTERNAL_LOOKUPS;
+});
+
+// `bun test --randomize` shuffles tests within a file too, so whichever test
+// runs last must not leave its settings behind for the next file: restore the
+// defaults the rest of the suite assumes (release-alerts-route's link gate,
+// for one, reads the default lookup service).
+afterAll(async () => {
+  await setLookupService("apple_music");
+  await setReleaseLengthPreference("longer");
+  await setArtistWatchSettings(DEFAULT_ARTIST_WATCH_SETTINGS);
+  await db.delete(appSettings).where(eq(appSettings.key, RATING_KEYS.enabled));
+  await db.delete(appSettings).where(eq(appSettings.key, RATING_KEYS.starCount));
 });
 
 describe("settings module", () => {
