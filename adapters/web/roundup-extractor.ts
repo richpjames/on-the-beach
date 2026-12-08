@@ -99,7 +99,7 @@ function removeFigures(html: string): string {
 // ---------------------------------------------------------------------------
 
 function hrSegments(cleaned: string): string[] {
-  const hrs = [...cleaned.matchAll(/<hr\s*\/?>/gi)].map((m) => m.index ?? 0);
+  const hrs = [...cleaned.matchAll(/<hr\b[^>]*>/gi)].map((m) => m.index ?? 0);
   if (hrs.length < 2) return [];
   const segments: string[] = [];
   // The head before the first rule and the tail after the last one count too:
@@ -170,7 +170,10 @@ function figureArtwork(figure: string): string | undefined {
     // when it contains commas (`w_120,c_limit`); the descriptor is the `Nw` after it.
     for (const m of srcset.matchAll(/(\S+)\s+(\d+(?:\.\d+)?)w\b/g)) {
       const width = Number.parseFloat(m[2] ?? "0");
-      if (!best || width > best.width) best = { url: m[1] ?? "", width };
+      // The compact srcset form ("a.jpg 300w,b.jpg 600w") leaves the candidate
+      // separator comma stuck to the next URL — it is not part of the path.
+      const url = (m[1] ?? "").replace(/^,+/, "");
+      if (url && (!best || width > best.width)) best = { url, width };
     }
     if (best?.url) return decodeHtmlEntities(best.url);
   }

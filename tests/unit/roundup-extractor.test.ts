@@ -195,6 +195,19 @@ describe("extractRoundup — structure gates, prose distinguishes", () => {
     expect(listicle).toBe(true);
   });
 
+  test("attributed rules separate entries too — a WordPress separator is still a rule", async () => {
+    const html = `<html><body>
+      <hr class="wp-block-separator"/>
+      <h2>Artist One: Album One</h2><p>A brilliant record. Truly special.</p>
+      <hr class="wp-block-separator is-style-wide"/>
+      <h2>Artist Two: Album Two</h2><p>Another standout release. A joy.</p>
+      <hr class="wp-block-separator"/>
+    </body></html>`;
+    const { entries, listicle } = await extractRoundup(html, PAGE);
+    expect(entries.map((entry) => entry.artist)).toEqual(["Artist One", "Artist Two"]);
+    expect(listicle).toBe(true);
+  });
+
   test("a catalogue of product rows — price lines, no prose — is not a listicle", async () => {
     const html = `<html><body>
       <hr/>
@@ -428,6 +441,17 @@ describe("parseRoundupEntry — links and art details", () => {
     expect(parseRoundupEntry(relative, PAGE)!.artworkUrl).toBe(
       "https://pitchfork.com/photos/cover.jpg",
     );
+  });
+
+  test("a compact srcset without spaces after commas still picks the widest URL", () => {
+    const segment = `<figure>
+      <img src="https://media.example.com/small.jpg"
+        srcset="https://media.example.com/a.jpg 300w,https://media.example.com/b.jpg 600w"/>
+      <p>Self-released</p>
+      </figure>
+      <h2>Artist One: Album One</h2><p>A great record. Truly special.</p>`;
+    const entry = parseRoundupEntry(segment, PAGE)!;
+    expect(entry.artworkUrl).toBe("https://media.example.com/b.jpg");
   });
 
   test("a rank heading numbers the entry; the heading text keeps the release name", () => {
