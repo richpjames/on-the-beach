@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import {
   getAiApiKey,
   getAiBaseUrl,
@@ -27,6 +27,7 @@ describe("ai config", () => {
 
   afterEach(() => {
     process.env = { ...originalEnv };
+    mock.restore();
   });
 
   test("defaults to mistral with the documented models", () => {
@@ -78,5 +79,18 @@ describe("ai config", () => {
   test("rejects an unknown provider by name", () => {
     process.env.AI_PROVIDER = "not-a-provider";
     expect(() => getAiProvider()).toThrow('Unknown AI_PROVIDER "not-a-provider"');
+  });
+
+  test("an OCR-only scan model falls back to the default chat model", () => {
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+
+    process.env.MISTRAL_SCAN_MODEL = "mistral-ocr-latest";
+    expect(getAiModel("scan")).toBe("mistral-small-2506");
+
+    process.env.AI_SCAN_MODEL = "mistral-ocr-2503";
+    expect(getAiModel("scan")).toBe("mistral-small-2506");
+
+    expect(warn).toHaveBeenCalledTimes(2);
+    expect(getAiModel("link")).toBe("mistral-small-latest");
   });
 });

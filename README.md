@@ -49,7 +49,7 @@ Open http://localhost:3000.
 | `AI_API_KEY`              | No       | —                      | Enables AI cover scanning and unsupported music-link extraction. Falls back to `MISTRAL_API_KEY`.                                                |
 | `AI_PROVIDER`             | No       | `mistral`              | Which AI service answers: `mistral`, `openai-compatible` (Qwen/DashScope, OpenRouter, …) or `anthropic`.                                         |
 | `AI_BASE_URL`             | No       | —                      | API prefix for `openai-compatible` (required there) and Anthropic gateways — everything before `/chat/completions` or `/messages`.               |
-| `AI_SCAN_MODEL`           | No       | `mistral-small-2506`   | Model for cover scanning. Falls back to `MISTRAL_SCAN_MODEL`.                                                                                    |
+| `AI_SCAN_MODEL`           | No       | `mistral-small-2506`   | Model for cover scanning. Falls back to `MISTRAL_SCAN_MODEL`. OCR-only model ids (no OCR endpoint anymore) fall back to the default chat model.  |
 | `AI_LINK_MODEL`           | No       | `mistral-small-latest` | Model for unsupported music-link extraction. Falls back to `MISTRAL_LINK_MODEL`.                                                                 |
 | `INGEST_API_KEY`          | No       | —                      | Secret token for the HTTP email ingest webhook. Required to enable it.                                                                           |
 | `INGEST_ENABLED`          | No       | `true`                 | Set to `false` to disable the HTTP ingest endpoint without removing the key                                                                      |

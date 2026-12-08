@@ -51,7 +51,18 @@ export function getAiBaseUrl(): string | undefined {
 }
 
 export function getAiModel(feature: AiFeature): string {
-  return feature === "scan"
-    ? (envValue("AI_SCAN_MODEL", "MISTRAL_SCAN_MODEL") ?? DEFAULT_SCAN_MODEL)
-    : (envValue("AI_LINK_MODEL", "MISTRAL_LINK_MODEL") ?? DEFAULT_LINK_MODEL);
+  if (feature === "link") {
+    return envValue("AI_LINK_MODEL", "MISTRAL_LINK_MODEL") ?? DEFAULT_LINK_MODEL;
+  }
+
+  const model = envValue("AI_SCAN_MODEL", "MISTRAL_SCAN_MODEL") ?? DEFAULT_SCAN_MODEL;
+  // The OCR endpoint is gone, and an OCR-only model id can't answer a chat
+  // call. Deployments configured with one before the switch (the old
+  // MISTRAL_SCAN_MODEL spelling allowed it) fall back to the default chat
+  // model rather than fail every scan silently.
+  if (model.includes("-ocr-")) {
+    console.warn(`[ai] scan model "${model}" is OCR-only; using ${DEFAULT_SCAN_MODEL} instead`);
+    return DEFAULT_SCAN_MODEL;
+  }
+  return model;
 }
