@@ -288,6 +288,7 @@ export async function scrapeUnknownWebPage(
       itemType: primary?.itemType,
       imageUrl: og.ogImage,
       pageTitle: og.ogTitle || og.title,
+      siteName: og.ogSiteName,
       releases: withLinks,
     };
     if (mixcloudUrl) {

@@ -1,5 +1,8 @@
 import { describe, test, expect, spyOn, mock, afterEach, afterAll } from "bun:test";
+import { eq } from "drizzle-orm";
 import { createMusicItemsFromUrl, formatPageSourceNote } from "../../app/music-item-creator";
+import { db } from "../../adapters/db/index";
+import { sources } from "../../adapters/db/schema";
 
 // Unsupported pages go through the AI extractor, and freshly created items
 // kick off background lookups — keep both off the network. Set at module scope
@@ -154,5 +157,60 @@ describe("createMusicItemsFromUrl: multi-release page provenance", () => {
     expect(results).toHaveLength(1);
     expect(results[0]!.item.title).toBe("Vent Debout");
     expect(results[0]!.item.notes).toBeNull();
+  });
+});
+
+describe("createMusicItemsFromUrl: a hostname source is named for its own site", () => {
+  test("a release linking to another host does not borrow the page's site name", async () => {
+    const html = `
+      <html>
+        <head>
+          <meta property="og:title" content="Best of the year">
+          <meta property="og:site_name" content="The Listing">
+        </head>
+        <body>
+          <h1>Best of the year</h1>
+          <p>Our favourite album releases of the year, on vinyl and cassette.</p>
+          <p><a href="https://listing.example/mareas">Vela Norte — Mareas</a></p>
+          <p><a href="https://labelshop.example/sinter">Kohl Ridge — Sinter</a></p>
+        </body>
+      </html>
+    `;
+    const fetchSpy = spyOn(globalThis, "fetch");
+    fetchSpy.mockResolvedValueOnce(
+      new Response(html, { headers: { "content-type": "text/html; charset=utf-8" } }),
+    );
+    fetchSpy.mockResolvedValueOnce(
+      mockChatCompletionResponse(
+        '{"releases":[' +
+          '{"artist":"Vela Norte","title":"Mareas","itemType":"album"},' +
+          '{"artist":"Kohl Ridge","title":"Sinter","itemType":"album"}' +
+          "]}",
+      ),
+    );
+
+    const results = await createMusicItemsFromUrl("https://listing.example/best-of", {
+      selectedCandidateIds: ["cand-1-vela-norte-mareas", "cand-2-kohl-ridge-sinter"],
+    });
+    expect(results).toHaveLength(2);
+    expect(results.every((result) => result.created)).toBe(true);
+
+    // Each release links to its own page: one on the listing's host, one on a
+    // label's shop. The page's site name belongs to its own host alone — the
+    // shop earns its capitalized label, not a borrowed badge, and the display
+    // name is only written at creation, so a borrow would persist for every
+    // later link to that shop.
+    const primaries = results.map((r) => r.item.links.find((link) => link.is_primary)!);
+    expect(primaries.map((link) => link.url)).toEqual([
+      "https://listing.example/mareas",
+      "https://labelshop.example/sinter",
+    ]);
+    expect(primaries.map((link) => link.display_name)).toEqual(["The Listing", "Labelshop"]);
+    const [listing] = await db.select().from(sources).where(eq(sources.name, "listing"));
+    expect(listing!.displayName).toBe("The Listing");
+    const [shop] = await db.select().from(sources).where(eq(sources.name, "labelshop"));
+    expect(shop!.displayName).toBe("Labelshop");
+    expect(shop!.canPlay).toBe(false);
+    expect(shop!.canBuy).toBe(false);
   });
 });

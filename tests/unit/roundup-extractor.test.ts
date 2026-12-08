@@ -208,6 +208,41 @@ describe("extractRoundup — structure gates, prose distinguishes", () => {
     expect(listicle).toBe(true);
   });
 
+  test("rules sparser than headings — the heading split reads every entry, art with its own", async () => {
+    // Two rules for six entries: the hr split offers only the first heading of
+    // each span (1, 3, 5); the heading split must win and read all six.
+    const entry = (n: number) => `
+      <figure><img src="https://media.example.com/${n}.jpg"/><p>Label ${n}</p></figure>
+      <h2>Artist ${n}: Album ${n}</h2>
+      <p>A brilliant record number ${n}. Truly special.</p>`;
+    const html = `<html><body>
+      <p>An introduction to the list.</p>
+      ${entry(1)}${entry(2)}
+      <hr/>
+      ${entry(3)}${entry(4)}
+      <hr/>
+      ${entry(5)}${entry(6)}
+    </body></html>`;
+    const { entries, listicle } = await extractRoundup(html, PAGE);
+    expect(entries.map((e) => e.artist)).toEqual([
+      "Artist 1",
+      "Artist 2",
+      "Artist 3",
+      "Artist 4",
+      "Artist 5",
+      "Artist 6",
+    ]);
+    expect(entries.map((e) => e.artworkUrl)).toEqual([
+      "https://media.example.com/1.jpg",
+      "https://media.example.com/2.jpg",
+      "https://media.example.com/3.jpg",
+      "https://media.example.com/4.jpg",
+      "https://media.example.com/5.jpg",
+      "https://media.example.com/6.jpg",
+    ]);
+    expect(listicle).toBe(true);
+  });
+
   test("a catalogue of product rows — price lines, no prose — is not a listicle", async () => {
     const html = `<html><body>
       <hr/>

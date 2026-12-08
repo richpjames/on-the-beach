@@ -327,10 +327,18 @@ async function insertMusicItemWithLink(
   const linkSource = candidate.url ? (candidate.source ?? "unknown") : sourceName;
   // An unmodelled host earns a hostname source row ("stereogum") so the badge
   // says the site, not "Link" — inert capabilities, display name from the
-  // site's own og:site_name where the scrape carried one.
+  // site's own og:site_name where the scrape carried one. That name belongs to
+  // the scraped page's host alone: a candidate linking to a different site (a
+  // label's own shop) must not borrow it — the display name is only written at
+  // creation, so a borrowed name would mislabel that host for every later link.
+  const linkHost = hostSourceForUrl(linkUrl)?.name;
+  const displayName =
+    linkHost !== undefined && linkHost === hostSourceForUrl(normalizedUrl)?.name
+      ? candidate.sourceDisplayName
+      : undefined;
   const sourceId =
     linkSource === "unknown"
-      ? await hostnameSourceId(linkUrl, candidate.sourceDisplayName)
+      ? await hostnameSourceId(linkUrl, displayName)
       : await getSourceId(linkSource);
 
   const remindAt = await remindAtForScrapedRelease(candidate.releaseDate);
