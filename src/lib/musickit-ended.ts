@@ -7,20 +7,23 @@
  */
 
 /**
- * Whether a MusicKit playback state means "the queue played through to the
- * end" — the natural-completion signal the app auto-advances on. Defensive
- * lookup, like isPlayingState: MusicKit JS v3's PlaybackStates names it
- * `ended` (5); if a build renames it, `completed` or the numeric fallback
- * still lands close.
+ * Whether a MusicKit playback state means "the whole queue played through" —
+ * the natural-completion signal the app auto-advances on.
+ *
+ * MusicKit JS v3 has two different finishes: `ended` (5) fires at the end of
+ * *every track*, after which the SDK's own controller moves the album queue
+ * on to the next item; `completed` (10) is only set once there is no next
+ * item left to play. Only the latter means the release is over — reading
+ * `ended` as completion made the player window vanish at the end of track
+ * one. Defensive lookup, like isPlayingState: prefer the enum's `completed`,
+ * fall back to its numeric value if a build omits the table.
  */
-export function isEndedState(state: number, states: Record<string, number> | undefined): boolean {
-  const ended =
-    typeof states?.ended === "number"
-      ? states.ended
-      : typeof states?.completed === "number"
-        ? states.completed
-        : 5;
-  return state === ended;
+export function isCompletedState(
+  state: number,
+  states: Record<string, number> | undefined,
+): boolean {
+  const completed = typeof states?.completed === "number" ? states.completed : 10;
+  return state === completed;
 }
 
 export interface PlaybackGeneration {
@@ -30,13 +33,13 @@ export interface PlaybackGeneration {
    *  still in flight is now stale. */
   retire(): void;
   /** Whether an arriving end signal belongs to the live playback. Consumes it,
-   *  so a burst of duplicate `ended` events notifies at most once. */
+   *  so a burst of duplicate completion events notifies at most once. */
   consumeIfLive(): boolean;
 }
 
 /**
  * The stale-signal guard behind auto-advance: every begun playback opens a
- * generation, teardown retires it, and only an `ended` arriving while its
+ * generation, teardown retires it, and only a completion arriving while its
  * generation is still live invokes the callback. Teardown states a manual skip
  * or a new release causes can never masquerade as natural completion.
  */

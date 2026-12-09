@@ -11,7 +11,7 @@
  * navigation, mirroring `player.svelte.ts`.
  */
 import type { AppleMusicKind } from "../../domain/apple-music";
-import { createPlaybackGeneration, isEndedState } from "./musickit-ended";
+import { createPlaybackGeneration, isCompletedState } from "./musickit-ended";
 
 const MUSICKIT_SRC = "https://js-cdn.music.apple.com/musickit/v3/musickit.js";
 
@@ -157,7 +157,9 @@ function isPlayingState(state: number, MK: MusicKitStatic): boolean {
 // Registered by player.svelte.ts — this module must not import it back (the
 // facade already imports this one; the dependency only flows one way). The
 // generation counter (musickit-ended.ts, unit-tested there) keeps teardown
-// noise from reaching the actor and collapses duplicate `ended` events.
+// noise from reaching the actor and collapses duplicate completion events.
+// Only MusicKit's `completed` state counts: `ended` fires per track while the
+// SDK itself plays the album on, and must not advance our queue.
 let onQueueEnded: (() => void) | null = null;
 const playbackGeneration = createPlaybackGeneration();
 
@@ -168,7 +170,7 @@ export function setOnQueueEnded(callback: (() => void) | null): void {
 
 function maybeNotifyQueueEnded(MK: MusicKitStatic): void {
   if (!instance || !onQueueEnded) return;
-  if (!isEndedState(instance.playbackState, MK.PlaybackStates)) return;
+  if (!isCompletedState(instance.playbackState, MK.PlaybackStates)) return;
   if (!playbackGeneration.consumeIfLive()) return;
   onQueueEnded();
 }
@@ -302,8 +304,8 @@ export async function playResource(kind: AppleMusicKind, id: string): Promise<vo
   const mk = await ensureConfigured();
   if (!mk) return;
 
-  // A new resource is a new playback generation: any `ended` still in flight
-  // from the previous one is stale by the time it arrives.
+  // A new resource is a new playback generation: any completion signal still
+  // in flight from the previous one is stale by the time it arrives.
   playbackGeneration.begin();
 
   ui.loadingTrack = true;
