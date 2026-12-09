@@ -29,9 +29,9 @@ jobs:
     timeout-minutes: 30
     # The action ignores bot senders itself; skipping early saves the docker
     # pull on our own posted comments. Slash commands from comments are
-    # restricted to the same write-access roles the /fix command accepts —
-    # this repository is public, and without the gate any GitHub user could
-    # spend the ZAI_API_KEY on model calls.
+    # restricted to write-access roles — this repository is public, and
+    # without the gate any GitHub user could spend the ZAI_API_KEY on model
+    # calls.
     if: >-
       ${{ github.event.sender.type != 'Bot' &&
       (github.event_name != 'issue_comment' ||
@@ -58,8 +58,8 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           # PR-Agent reads the base URL from OPENAI_API_BASE and the key from
           # its OPENAI.KEY setting, spelled OPENAI__KEY as an environment
-          # variable. qwen4-max-preview is a reasoning model; PR-Agent's
-          # budgets are in .pr_agent.toml.
+          # variable. deepseek-v4-pro-0813 is a reasoning model with a 50%
+          # night discount on Token Plan Credits; budgets are in .pr_agent.toml.
           OPENAI__KEY: ${{ secrets.ZAI_API_KEY }}
           OPENAI_API_BASE: https://token-plan.maas.qwencloudapi.com/compatible-mode/v1
           # Read .pr_agent.toml from the pull request's own branch. Without
@@ -72,4 +72,4 @@ jobs:
           # Floor for the model wiring: even if the settings file cannot be
           # read, never send the built-in default models to the Token Plan
           # endpoint.
-          CONFIG__MODEL: openai/qwen4-max-preview
+          CONFIG__MODEL: openai/deepseek-v4-pro-0813

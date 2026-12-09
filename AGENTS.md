@@ -29,8 +29,8 @@ Any CI flake is dealt with aggressively: reproduce it, find the root cause, fix 
 - Order-dependent unit failures: the random-order pass prints its seed in the CI log; replay it with `bun test tests/unit --randomize --seed=<n>`. The usual cause is a file leaking state into its neighbours (env flags, `globalThis.fetch` spies, shared DB rows, test-order assumptions like an `afterEach` reset) — bun runs the whole suite in one process.
 - E2E failures: pull the `playwright-report` artifact from the run; the traces and timings tell a timing race from a real regression. Fix the race (wait on the right condition), don't re-run and hope.
 
-### The agent review and /fix
-The `PR-Agent review` workflow (Qodo PR-Agent, self-hosted, on qwen4-max-preview through the Qwen Token Plan endpoint) reviews every pull request: a "PR Reviewer Guide" comment it keeps updated on each push, inline findings, and a "PR Code Suggestions" comment whose suggestions GitHub can apply on click. It only comments — reply `/fix` on the pull request and the `Pi fix` workflow applies the findings of the latest review and suggestions to the branch — same-repository pull requests only, and lint plus the unit tests must pass before anything is pushed.
+### The agent review
+The `PR-Agent review` workflow (Qodo PR-Agent, self-hosted, on qwen4-max-preview through the Qwen Token Plan endpoint) reviews every pull request: a "PR Reviewer Guide" comment it keeps updated on each push with inline findings on the diff. It only comments — address the findings by hand and push.
 
 ### Plain terms over jargon
 Prefer the word the repo already uses for a concept over the textbook term (e.g. `--config ground-truth`, not `--config oracle`; the repo's word for a provider is "source" / `SourceName`). If a term needs a glossary entry to be understood, it probably needs renaming instead. Applies to identifiers, CLI flags, and prose in reports.
