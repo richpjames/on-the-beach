@@ -5,16 +5,17 @@
 # cannot say about reviewing this repository.
 
 [config]
-model = "openai/qwen4-max-preview" # routed to the Qwen Token Plan by the workflow's OPENAI_API_BASE
+model = "openai/deepseek-v4-pro-0813" # routed to the Qwen Token Plan by the workflow's OPENAI_API_BASE
 fallback_models = []
 custom_model_max_tokens = 128000
-# qwen4-max-preview is a reasoning model: the improve prompts can take
-# minutes to answer, and the 120s default timed out on them.
+# deepseek-v4-pro-0813 is a reasoning model: reviews can take minutes to
+# answer, and the 120s default timed out on them. Night discount (50% off
+# Credits) applies 22:00–08:00 Beijing time.
 ai_timeout = 600
 
 [github_action_config]
 auto_review = true
-auto_improve = true
+auto_improve = false
 auto_describe = false # pull request titles and bodies here are written by hand
 pr_actions = ["opened", "reopened", "ready_for_review"]
 # New commits re-run the review and the suggestions incrementally; the
