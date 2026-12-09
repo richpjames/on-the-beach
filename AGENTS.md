@@ -30,7 +30,7 @@ Any CI flake is dealt with aggressively: reproduce it, find the root cause, fix 
 - E2E failures: pull the `playwright-report` artifact from the run; the traces and timings tell a timing race from a real regression. Fix the race (wait on the right condition), don't re-run and hope.
 
 ### The agent review
-The `PR-Agent review` workflow (Qodo PR-Agent, self-hosted, on qwen4-max-preview through the Qwen Token Plan endpoint) reviews every pull request: a "PR Reviewer Guide" comment it keeps updated on each push with inline findings on the diff. It only comments — address the findings by hand and push.
+The `PR-Agent review` workflow (Qodo PR-Agent, self-hosted, on deepseek-v4-pro-0813 through the Qwen Token Plan endpoint) reviews every pull request: a "PR Reviewer Guide" comment it keeps updated on each push with inline findings on the diff. It only comments — address the findings by hand and push.
 
 ### Plain terms over jargon
 Prefer the word the repo already uses for a concept over the textbook term (e.g. `--config ground-truth`, not `--config oracle`; the repo's word for a provider is "source" / `SourceName`). If a term needs a glossary entry to be understood, it probably needs renaming instead. Applies to identifiers, CLI flags, and prose in reports.
