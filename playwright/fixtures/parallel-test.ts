@@ -14,72 +14,84 @@ type WorkerFixtures = {
   workerBaseURL: string;
 };
 
-export const test = base.extend<{}, WorkerFixtures>({
-  workerBaseURL: [
-    async ({ playwright }, use, workerInfo) => {
-      void playwright;
-      const workerTempDir = mkdtempSync(
-        join(
-          tmpdir(),
-          `on-the-beach-playwright-${workerInfo.parallelIndex}-${workerInfo.workerIndex}-`,
-        ),
-      );
-      const databasePath = join(workerTempDir, "worker.db");
-      const env = {
-        ...process.env,
-        NODE_ENV: "test",
-        DATABASE_PATH: databasePath,
-        // Block server-side calls to external lookup APIs (iTunes etc.) so
-        // tests never depend on third-party availability or timing.
-        OTB_DISABLE_EXTERNAL_LOOKUPS: "1",
-        // The wire-level share flow (/api/ingest/link) authenticates against
-        // this key; a fixed test value lets specs exercise it end to end.
-        INGEST_API_KEY: "test-ingest-key",
-        // MusicKit being configured replaces the Apple Music preview iframe
-        // with the SDK transport. Blank any credentials carried over from the
-        // surrounding machine so every run sees the same player, like CI does.
-        APPLE_MUSIC_TEAM_ID: "",
-        APPLE_MUSIC_KEY_ID: "",
-        APPLE_MUSIC_PRIVATE_KEY: "",
-      };
+/**
+ * The parallel-worker test, with optional server-env overrides. The defaults
+ * blank the Apple Music credentials so every run sees the preview-iframe
+ * player, like CI does; a spec that needs the MusicKit transport (see
+ * applemusic-test.ts) passes its own credentials and gets its own workers —
+ * the override never leaks into the default test's workers.
+ */
+export function testWithEnv(extraEnv: NodeJS.ProcessEnv = {}) {
+  return base.extend<{}, WorkerFixtures>({
+    workerBaseURL: [
+      async ({ playwright }, use, workerInfo) => {
+        void playwright;
+        const workerTempDir = mkdtempSync(
+          join(
+            tmpdir(),
+            `on-the-beach-playwright-${workerInfo.parallelIndex}-${workerInfo.workerIndex}-`,
+          ),
+        );
+        const databasePath = join(workerTempDir, "worker.db");
+        const env = {
+          ...process.env,
+          NODE_ENV: "test",
+          DATABASE_PATH: databasePath,
+          // Block server-side calls to external lookup APIs (iTunes etc.) so
+          // tests never depend on third-party availability or timing.
+          OTB_DISABLE_EXTERNAL_LOOKUPS: "1",
+          // The wire-level share flow (/api/ingest/link) authenticates against
+          // this key; a fixed test value lets specs exercise it end to end.
+          INGEST_API_KEY: "test-ingest-key",
+          // MusicKit being configured replaces the Apple Music preview iframe
+          // with the SDK transport. Blank any credentials carried over from the
+          // surrounding machine so every run sees the same player, like CI does.
+          APPLE_MUSIC_TEAM_ID: "",
+          APPLE_MUSIC_KEY_ID: "",
+          APPLE_MUSIC_PRIVATE_KEY: "",
+          ...extraEnv,
+        };
 
-      clearDatabaseFiles(databasePath);
-      await runCommand(["adapters/db/seed.ts"], env);
-      const preferredPort =
-        SERVER_BASE_PORT === null ? null : SERVER_BASE_PORT + workerInfo.workerIndex;
-      const { port, server } = await startWorkerServer(env, preferredPort);
-
-      try {
-        await use(`http://127.0.0.1:${port}`);
-      } finally {
-        await stopServer(server);
         clearDatabaseFiles(databasePath);
-        rmSync(workerTempDir, { recursive: true, force: true });
-      }
-    },
-    { scope: "worker", timeout: 120_000 },
-  ],
+        await runCommand(["adapters/db/seed.ts"], env);
+        const preferredPort =
+          SERVER_BASE_PORT === null ? null : SERVER_BASE_PORT + workerInfo.workerIndex;
+        const { port, server } = await startWorkerServer(env, preferredPort);
 
-  contextOptions: async ({ contextOptions, workerBaseURL }, use) => {
-    await use({
-      ...contextOptions,
-      baseURL: workerBaseURL,
-    });
-  },
-
-  request: async ({ playwright, workerBaseURL }, use) => {
-    const request = await playwright.request.newContext({
-      baseURL: workerBaseURL,
-      // Direct API calls from tests have no browser Origin header; sending a
-      // same-origin one satisfies the CSRF check (see server/csrf.ts).
-      extraHTTPHeaders: {
-        origin: workerBaseURL,
+        try {
+          await use(`http://127.0.0.1:${port}`);
+        } finally {
+          await stopServer(server);
+          clearDatabaseFiles(databasePath);
+          rmSync(workerTempDir, { recursive: true, force: true });
+        }
       },
-    });
-    await use(request);
-    await request.dispose();
-  },
-});
+      { scope: "worker", timeout: 120_000 },
+    ],
+
+    contextOptions: async ({ contextOptions, workerBaseURL }, use) => {
+      await use({
+        ...contextOptions,
+        baseURL: workerBaseURL,
+      });
+    },
+
+    request: async ({ playwright, workerBaseURL }, use) => {
+      const request = await playwright.request.newContext({
+        baseURL: workerBaseURL,
+        // Direct API calls from tests have no browser Origin header; sending a
+        // same-origin one satisfies the CSRF check (see server/csrf.ts).
+        extraHTTPHeaders: {
+          origin: workerBaseURL,
+        },
+      });
+      await use(request);
+      await request.dispose();
+    },
+  });
+}
+
+export const test = testWithEnv();
 
 export { expect };
 
