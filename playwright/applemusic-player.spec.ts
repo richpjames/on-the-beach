@@ -13,7 +13,8 @@ const AM_URL = "https://music.apple.com/gb/album/harbour-line/1440846597";
 const BANDCAMP_URL = "https://tapetracks.bandcamp.com/album/harbour-line";
 
 test.beforeEach(async ({ request }) => {
-  await request.post("/api/__test__/reset");
+  const reset = await request.post("/api/__test__/reset");
+  expect(reset.ok()).toBe(true);
 });
 
 /**
