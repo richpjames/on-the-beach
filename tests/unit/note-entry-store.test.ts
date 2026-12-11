@@ -169,4 +169,37 @@ describe("PATCH /api/music-items/:id — note entries", () => {
     expect(json.item.noteEntries[0]!.text).toBe("kept");
     expect(json.item.notes).toBe("kept");
   });
+
+  test("a non-http(s) source URL is dropped rather than stored as a link", async () => {
+    const { item } = await createMusicItemDirect({
+      title: "Scheme Check",
+      artistName: "Notes Artist",
+    });
+    createdIds.push(item.id);
+
+    const res = await patch(item.id, {
+      noteEntries: [
+        {
+          kind: "extracted",
+          text: "",
+          source: { displayName: "x", url: "javascript:alert(1)" },
+        },
+        {
+          kind: "enriched",
+          text: "A paragraph.",
+          source: { displayName: "Wikipedia", url: "https://en.wikipedia.org/wiki/X" },
+        },
+      ],
+    });
+
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    // The javascript: source is dropped; only the http(s) enriched entry stays.
+    expect(json.item.noteEntries).toHaveLength(1);
+    expect(json.item.noteEntries[0]).toMatchObject({
+      kind: "enriched",
+      text: "A paragraph.",
+      source: { displayName: "Wikipedia", url: "https://en.wikipedia.org/wiki/X" },
+    });
+  });
 });
