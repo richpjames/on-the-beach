@@ -22,6 +22,15 @@ type ScanResultData = {
 
 type AddFormValuesInput = AddFormValues;
 
+/**
+ * The candidate ids "Select all" may act on — every row that isn't premarked
+ * "in your list". Premarked rows stay user-selectable, but select-all never
+ * touches them; the server skips any that end up selected anyway.
+ */
+export function selectableCandidateIds(candidates: LinkReleaseCandidate[]): string[] {
+  return candidates.filter((candidate) => !candidate.inLibrary).map((c) => c.candidateId);
+}
+
 export interface AddFormContext {
   api: ApiClient;
   initialized: boolean;
@@ -467,14 +476,26 @@ export const addFormMachine = setup({
           }),
         },
         ALL_CANDIDATES_SELECTED: {
-          actions: assign(({ context }) => ({
-            linkPicker: context.linkPicker
-              ? {
-                  ...context.linkPicker,
-                  selectedCandidateIds: context.linkPicker.candidates.map((c) => c.candidateId),
-                }
-              : null,
-          })),
+          actions: assign(({ context }) => {
+            const picker = context.linkPicker;
+            if (!picker) return {};
+            const selectableIds = selectableCandidateIds(picker.candidates);
+            const selected = picker.selectedCandidateIds;
+            // "Select all" picks every row that isn't already in the library,
+            // leaving any premarked row the user ticked by hand alone. Once
+            // every selectable row is in, the same button reads "Select none"
+            // and clears the whole selection.
+            const allSelectableSelected =
+              selectableIds.length > 0 && selectableIds.every((id) => selected.includes(id));
+            return {
+              linkPicker: {
+                ...picker,
+                selectedCandidateIds: allSelectableSelected
+                  ? []
+                  : [...new Set([...selected, ...selectableIds])],
+              },
+            };
+          }),
         },
         CANDIDATE_SUBMITTED: {
           guard: ({ context }) => (context.linkPicker?.selectedCandidateIds.length ?? 0) > 0,
