@@ -8,10 +8,12 @@
     ItemOrigin,
     ItemSuggestion,
     ListenStatus,
+    NoteEntry,
     SourceName,
   } from "../../../domain/types";
   import { parseAppleMusicCatalogUrl, type AppleMusicResource } from "../../../domain/apple-music";
   import { isAtLeastASentence } from "../../../domain/link-sources";
+  import { joinNoteEntries } from "../../../domain/note-entries";
   import { catalogueMatchUpdates } from "../../ui/logic/catalogue-match";
   import { api, apiFetch } from "../api";
   import { encodeImageFile } from "../encode-image";
@@ -306,43 +308,54 @@
   // svelte-ignore state_referenced_locally
   let editMbRelease = $state(item.musicbrainz_release_id ?? "");
   // svelte-ignore state_referenced_locally
-  let editNotes = $state(item.notes ?? "");
-  // svelte-ignore state_referenced_locally
   let editArtworkUrl = $state(item.artwork_url ?? "");
 
   // ── Inline notes editing ─────────────────────────────────────────────────
   // A dedicated add/edit-notes control that lives with the notes in view mode,
-  // so notes can be changed without opening the full edit form.
+  // so notes can be changed without opening the full edit form. Notes are an
+  // ordered list of entries — one per voice — each edited and removed on its
+  // own; the composed string (`currentNotes`) is derived from them.
   // svelte-ignore state_referenced_locally
-  let currentNotes = $state<string | null>(item.notes ?? null);
+  let noteEntries = $state<NoteEntry[]>(item.noteEntries ?? []);
   let notesState = $state<"idle" | "editing" | "saving">("idle");
-  let notesDraft = $state("");
+
+  const currentNotes = $derived(joinNoteEntries(noteEntries));
 
   function startEditNotes(): void {
-    notesDraft = currentNotes ?? "";
     notesState = "editing";
   }
 
   function cancelEditNotes(): void {
+    noteEntries = [...(item.noteEntries ?? [])];
     notesState = "idle";
   }
 
+  function addNoteEntry(): void {
+    const position = noteEntries.reduce((max, e) => Math.max(max, e.position), -1) + 1;
+    noteEntries = [...noteEntries, { position, kind: "user", text: "", source: null, addedAt: "" }];
+  }
+
+  function removeNoteEntry(position: number): void {
+    noteEntries = noteEntries.filter((e) => e.position !== position);
+  }
+
   async function saveNotes(): Promise<void> {
-    const trimmed = notesDraft.trim();
     notesState = "saving";
+    const drafts = noteEntries
+      .filter((e) => e.text.trim() || e.source)
+      .map((e) => ({ kind: e.kind, text: e.text.trim(), source: e.source }));
     const res = await apiFetch(`/api/music-items/${item.id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ notes: trimmed || null }),
+      body: JSON.stringify({ noteEntries: drafts }),
     });
     if (!res.ok) {
       alert("Failed to save notes.");
       notesState = "editing";
       return;
     }
-    currentNotes = trimmed || null;
-    // Keep the full edit form in sync in case it's opened afterwards.
-    editNotes = trimmed;
+    const json = await res.json();
+    noteEntries = [...(json.item.noteEntries ?? [])];
     notesState = "idle";
   }
 
@@ -362,7 +375,6 @@
       country: editCountry.trim() || null,
       genre: editGenre.trim() || null,
       catalogueNumber: editCatalogue.trim() || null,
-      notes: editNotes.trim() || null,
       artworkUrl: editArtworkUrl.trim() || null,
       ...matchUpdates,
     };
@@ -381,7 +393,7 @@
       // save writes the values captured at open back over it. The resolution
       // line layers local state over the row, and the server re-stamps the
       // verdict on a hand-corrected match, so it takes the fresh row's too.
-      currentNotes = item.notes ?? null;
+      noteEntries = [...(item.noteEntries ?? [])];
       resolved = {
         resolution_status: item.resolution_status,
         musicbrainz_release_id: item.musicbrainz_release_id,
@@ -398,7 +410,6 @@
       editCatalogue = item.catalogue_number ?? "";
       editDiscogs = item.discogs_release_id != null ? String(item.discogs_release_id) : "";
       editMbRelease = item.musicbrainz_release_id ?? "";
-      editNotes = item.notes ?? "";
       editArtworkUrl = item.artwork_url ?? "";
       editMode = false;
     } else {
@@ -645,7 +656,7 @@
     apiFetch(`/api/release/notes-lookup/${itemIdAtRequest}`, { method: "POST" })
       .then((r) => (r.ok ? r.json() : null))
       .then((result) => {
-        if (!result?.notes) return;
+        if (!result?.entry) return;
         // Prose fetched for one record must never land on another: the page
         // keys this component by item.id, but the guard is stated here too.
         if (item.id !== itemIdAtRequest) return;
@@ -653,13 +664,13 @@
         // nothing has changed since the ask, the client-side mirror of the
         // server's guarded write.
         if (currentNotes !== notesAtRequest) return;
-        currentNotes = result.notes;
-        // Fill the edit form's notes gap-only, as the link form fills artwork
-        // and label: an enrichment that lands while the form is open must not
-        // be written back over by the form's initial emptiness.
-        if (!editNotes) {
-          editNotes = result.notes;
-        }
+        // Append the enriched entry the server stored, so the structured notes
+        // stay in step with the composed string without a second fetch.
+        const position = noteEntries.reduce((max, e) => Math.max(max, e.position), -1) + 1;
+        noteEntries = [
+          ...noteEntries,
+          { ...result.entry, position, addedAt: new Date().toISOString() },
+        ];
       })
       .catch(() => {});
   });
@@ -933,13 +944,25 @@
           {/if}
           <div class="release-page__notes-section">
             {#if notesState === "editing" || notesState === "saving"}
-              <label class="release-page__micro-label" for="inline-notes">Notes</label>
-              <textarea
-                class="input release-page__notes-editor"
-                id="inline-notes"
-                bind:value={notesDraft}
-              ></textarea>
+              <div class="release-page__micro-label">Notes</div>
+              {#each noteEntries as entry (entry.position)}
+                <div class="release-page__note-edit-row">
+                  <textarea
+                    class="input release-page__notes-editor"
+                    bind:value={entry.text}
+                  ></textarea>
+                  <button
+                    type="button"
+                    class="btn release-page__note-remove"
+                    title="Remove note"
+                    onclick={() => removeNoteEntry(entry.position)}>×</button
+                  >
+                </div>
+              {/each}
               <div class="release-page__notes-actions">
+                <button type="button" class="btn" id="add-note-btn" onclick={addNoteEntry}
+                  >Add note</button
+                >
                 <button
                   type="button"
                   class="btn btn--primary"
@@ -953,14 +976,31 @@
                 >
               </div>
             {:else}
-              {#if currentNotes}
-                <p class="release-page__notes">{currentNotes}</p>
+              {#if noteEntries.length > 0}
+                <div class="release-page__note-entries">
+                  {#each noteEntries as entry (entry.position)}
+                    <div class="release-page__note-entry">
+                      {#if entry.text}
+                        <p class="release-page__notes">{entry.text}</p>
+                      {/if}
+                      {#if entry.source}
+                        <p class="release-page__note-provenance">
+                          From <a
+                            href={entry.source.url}
+                            target="_blank"
+                            rel="noopener noreferrer">{entry.source.displayName || entry.source.url}</a
+                          >
+                        </p>
+                      {/if}
+                    </div>
+                  {/each}
+                </div>
               {/if}
               <button
                 type="button"
                 class="btn release-page__notes-btn"
                 id="edit-notes-btn"
-                onclick={startEditNotes}>{currentNotes ? "Edit notes" : "Add notes"}</button
+                onclick={startEditNotes}>{noteEntries.length ? "Edit notes" : "Add notes"}</button
               >
             {/if}
           </div>
@@ -1076,10 +1116,6 @@
                   bind:value={editMbRelease}
                 />
               </div>
-            </div>
-            <div class="release-page__field">
-              <label class="release-page__micro-label" for="edit-notes">Notes</label>
-              <textarea class="input" id="edit-notes" bind:value={editNotes}></textarea>
             </div>
             <div class="release-page__edit-artwork">
               <input
