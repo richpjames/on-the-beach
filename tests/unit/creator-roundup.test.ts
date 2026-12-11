@@ -117,6 +117,20 @@ describe("createMusicItemsFromUrl — a known-source roundup", () => {
     // Prose first, then the user's note, then the provenance line — last.
     expect(memoria.notes).toBe(`${CARMEN_PROSE}\n\nShared by a friend\n\n${SOURCE_NOTE}`);
 
+    // The same voices, structured: description (extracted) → user → provenance
+    // (extracted, with the page as its source rather than a parsed suffix).
+    expect(memoria.noteEntries).toEqual([
+      { position: 0, kind: "extracted", text: CARMEN_PROSE, source: null, addedAt: expect.any(String) },
+      { position: 1, kind: "user", text: "Shared by a friend", source: null, addedAt: expect.any(String) },
+      {
+        position: 2,
+        kind: "extracted",
+        text: "",
+        source: { displayName: "The 30 Best Electronic Albums of 2026", url: STORY_URL },
+        addedAt: expect.any(String),
+      },
+    ]);
+
     // The listing URL stays primary; every store link is saved secondary.
     const primary = memoria.links.filter((link) => link.is_primary);
     expect(primary).toHaveLength(1);
