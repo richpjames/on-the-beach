@@ -1885,6 +1885,18 @@ select.input {
   font-style: italic;
 }
 
+/* "In your list" premark — a muted note that the record is already saved, not a
+   status. Kept visible on small screens (unlike the source badge), because the
+   user needs to see it to know selecting the row will be skipped. */
+.badge--in-library {
+  background: var(--chrome-darker);
+  color: var(--chrome-light);
+  border-color: var(--chrome-black);
+  text-shadow: none;
+  text-transform: none;
+  font-style: normal;
+}
+
 @media (max-width: 520px) {
   .badge--source {
     display: none;
@@ -2320,6 +2332,62 @@ a:where(:hover) {
 
 .link-picker__candidate-evidence {
   font-size: var(--text-xs);
+  color: var(--chrome-darker);
+}
+
+/* ── Compact roundup rows ──
+   Cover thumb + rank + title/artist on one line. Scoped to the link picker via
+   the --compact modifier: the suggestion picker reuses the base .link-picker
+   candidate card and its own artwork treatment, and must stay untouched. */
+.link-picker__candidate--compact {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: var(--space-4);
+  padding: var(--space-3) var(--space-4);
+}
+
+.link-picker__candidate--compact .link-picker__candidate-main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.link-picker__candidate--compact .link-picker__candidate-meta {
+  flex: 0 0 auto;
+  align-self: center;
+  justify-content: flex-end;
+}
+
+.link-picker__candidate-artwork {
+  width: 44px;
+  height: 44px;
+  object-fit: cover;
+  display: block;
+  flex-shrink: 0;
+  border: 1px solid var(--navy-border);
+  background: var(--navy);
+  image-rendering: pixelated;
+}
+
+/* A deliberate retro fallback when a row has no cover: the diagonal-hash well
+   the music cards use, with a note glyph — never a broken image or a gap. */
+.link-picker__candidate-artwork--placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--chrome-dark);
+  font-size: var(--text-xl);
+  background-image: repeating-linear-gradient(45deg, #00102b 0 4px, #00183c 4px 8px);
+}
+
+/* Right-aligned mono so "9." and "30." share a column; grows if a list ever
+   reaches three digits. */
+.link-picker__candidate-rank {
+  flex: 0 0 auto;
+  min-width: 3ch;
+  text-align: right;
+  font-family: var(--font-mono);
+  font-size: var(--text-md);
   color: var(--chrome-darker);
 }
 
