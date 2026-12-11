@@ -3497,6 +3497,38 @@ a:where(:hover) {
   gap: var(--space-2);
 }
 
+.release-page__note-entries {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.release-page__note-entry {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.release-page__note-provenance {
+  color: var(--chrome-darker);
+  font-size: var(--text-xs);
+}
+
+.release-page__note-provenance a {
+  color: var(--link);
+}
+
+.release-page__note-edit-row {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  width: 100%;
+}
+
+.release-page__note-remove {
+  flex-shrink: 0;
+}
+
 .release-page__notes-btn {
   font-size: var(--text-xs);
 }
