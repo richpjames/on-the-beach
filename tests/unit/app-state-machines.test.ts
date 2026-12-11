@@ -1,7 +1,8 @@
 import { createActor, fromCallback, waitFor } from "xstate";
 import { describe, expect, it } from "bun:test";
 
-import { addFormMachine } from "../../src/ui/state/add-form-machine";
+import type { LinkReleaseCandidate } from "../../src/domain/types";
+import { addFormMachine, type AddFormEvent } from "../../src/ui/state/add-form-machine";
 import { appMachine } from "../../src/ui/state/app-machine";
 import { playerMachine } from "../../src/ui/state/player-machine";
 import {
@@ -215,6 +216,88 @@ describe("add form machine — secondary fields and link picker", () => {
     });
     actor.send({ type: "CANDIDATE_TOGGLED", candidateId: "a" });
     expect(actor.getSnapshot().context.linkPicker?.selectedCandidateIds).toEqual(["a"]);
+  });
+
+  // Shared plumbing for the roundup premark/select-all cases below.
+  const basePendingValues = {
+    url: "https://example.com",
+    title: "",
+    artist: "",
+    itemType: "album",
+    label: "",
+    year: "",
+    country: "",
+    genre: "",
+    catalogueNumber: "",
+    notes: "",
+    artworkUrl: "",
+  };
+
+  function openPicker(
+    actor: { send: (event: AddFormEvent) => void },
+    candidates: LinkReleaseCandidate[],
+  ): void {
+    actor.send({
+      type: "LINK_PICKER_OPENED",
+      url: "https://example.com",
+      message: "Pick one",
+      candidates,
+      pendingValues: basePendingValues,
+    });
+  }
+
+  it("select-all picks every non-premarked row but never a premarked one", () => {
+    const actor = createActor(addFormMachine, { input: { api: makeMockApi() as any } }).start();
+    openPicker(actor, [
+      { candidateId: "a", title: "Already saved", artist: "Artist", inLibrary: true },
+      { candidateId: "b", title: "New one", artist: "Artist" },
+      { candidateId: "c", title: "Another new", artist: "Artist" },
+    ]);
+    actor.send({ type: "ALL_CANDIDATES_SELECTED" });
+    expect(actor.getSnapshot().context.linkPicker?.selectedCandidateIds).toEqual(["b", "c"]);
+  });
+
+  it("select-all preserves a premarked row the user already ticked by hand", () => {
+    const actor = createActor(addFormMachine, { input: { api: makeMockApi() as any } }).start();
+    openPicker(actor, [
+      { candidateId: "a", title: "Already saved", artist: "Artist", inLibrary: true },
+      { candidateId: "b", title: "New one", artist: "Artist" },
+    ]);
+    actor.send({ type: "CANDIDATE_TOGGLED", candidateId: "a" });
+    actor.send({ type: "ALL_CANDIDATES_SELECTED" });
+    expect(actor.getSnapshot().context.linkPicker?.selectedCandidateIds).toEqual(["a", "b"]);
+  });
+
+  it("select-all flips to select-none and clears once every selectable row is in", () => {
+    const actor = createActor(addFormMachine, { input: { api: makeMockApi() as any } }).start();
+    openPicker(actor, [
+      { candidateId: "a", title: "Already saved", artist: "Artist", inLibrary: true },
+      { candidateId: "b", title: "New one", artist: "Artist" },
+    ]);
+    actor.send({ type: "ALL_CANDIDATES_SELECTED" });
+    expect(actor.getSnapshot().context.linkPicker?.selectedCandidateIds).toEqual(["b"]);
+    actor.send({ type: "ALL_CANDIDATES_SELECTED" });
+    expect(actor.getSnapshot().context.linkPicker?.selectedCandidateIds).toEqual([]);
+  });
+
+  it("select-all is a no-op when every candidate is premarked", () => {
+    const actor = createActor(addFormMachine, { input: { api: makeMockApi() as any } }).start();
+    openPicker(actor, [
+      { candidateId: "a", title: "Already saved", artist: "Artist", inLibrary: true },
+      { candidateId: "b", title: "Also saved", artist: "Artist", inLibrary: true },
+    ]);
+    actor.send({ type: "ALL_CANDIDATES_SELECTED" });
+    expect(actor.getSnapshot().context.linkPicker?.selectedCandidateIds).toEqual([]);
+  });
+
+  it("a lone premarked selection still enables submit", () => {
+    const actor = createActor(addFormMachine, { input: { api: makeMockApi() as any } }).start();
+    openPicker(actor, [
+      { candidateId: "a", title: "Already saved", artist: "Artist", inLibrary: true },
+    ]);
+    actor.send({ type: "CANDIDATE_TOGGLED", candidateId: "a" });
+    actor.send({ type: "CANDIDATE_SUBMITTED" });
+    expect(actor.getSnapshot().value).toBe("submitting");
   });
 
   it("cancels link picker and returns to idle", () => {
