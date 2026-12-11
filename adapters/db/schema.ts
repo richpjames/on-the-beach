@@ -141,6 +141,37 @@ export const musicItems = sqliteTable(
   ],
 );
 
+/**
+ * One voice in an item's notes — the structured form of the old single
+ * `music_items.notes` blob. Each entry is edited and removed on its own,
+ * ordered by `position`, with provenance carried as structure
+ * (`sourceDisplayName`/`sourceUrl`) rather than a parsed suffix. `kind` is
+ * 'user' (the share-sheet note), 'extracted' (the roundup description and the
+ * page provenance line), or 'enriched' (the MusicBrainz notes enrichment). The
+ * composed string stays on `music_items.notes` as a denormalized convenience;
+ * it is always the join of these entries, never a source of truth on its own.
+ */
+export const musicItemNotes = sqliteTable(
+  "music_item_notes",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    musicItemId: integer("music_item_id")
+      .notNull()
+      .references(() => musicItems.id, { onDelete: "cascade" }),
+    position: integer("position").notNull(),
+    kind: text("kind").notNull(),
+    text: text("text").notNull(),
+    sourceDisplayName: text("source_display_name"),
+    sourceUrl: text("source_url"),
+    addedAt: integer("added_at", { mode: "timestamp" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [
+    index("idx_music_item_notes_music_item_id").on(table.musicItemId, table.position),
+  ],
+);
+
 export const musicLinks = sqliteTable(
   "music_links",
   {

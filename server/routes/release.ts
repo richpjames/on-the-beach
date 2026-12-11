@@ -271,7 +271,7 @@ export function createReleaseRoutes(
       case "skipped":
         return c.json({ skipped: true }, 200);
       case "result":
-        return c.json({ notes: outcome.notes, source: outcome.source }, 200);
+        return c.json({ notes: outcome.notes, source: outcome.source, entry: outcome.entry }, 200);
     }
   });
 

@@ -14,6 +14,8 @@ import {
 import { isValidUrl, normalize } from "../../domain/text";
 import { isValidStoredRating, roundStoredRating } from "../../domain/rating";
 import { applyOrder, buildContextKey } from "../../domain/music-list-context";
+import { joinNoteEntries } from "../../domain/note-entries";
+import { replaceNoteEntries } from "../../app/note-entry-store";
 import {
   AmbiguousLinkSelectionError,
   fullItemSelect,
@@ -42,6 +44,8 @@ import {
   type PurchaseIntent,
   type ItemType,
   type MusicItemFull,
+  type NoteEntryDraft,
+  type NoteEntrySource,
 } from "../../domain/types";
 
 export const musicItemRoutes = new Hono();
@@ -51,7 +55,6 @@ type MusicItemUpdateSet = Record<string, unknown>;
 const DIRECT_UPDATE_FIELDS: ReadonlyArray<
   | "itemType"
   | "purchaseIntent"
-  | "notes"
   | "priceCents"
   | "currency"
   | "label"
@@ -64,7 +67,6 @@ const DIRECT_UPDATE_FIELDS: ReadonlyArray<
 > = [
   "itemType",
   "purchaseIntent",
-  "notes",
   "priceCents",
   "currency",
   "label",
@@ -106,6 +108,58 @@ function applyDirectUpdateFields(setFields: MusicItemUpdateSet, input: UpdateMus
       setFields[field] = value;
     }
   }
+}
+
+const NOTE_ENTRY_KINDS = new Set(["user", "extracted", "enriched"]);
+
+/**
+ * The note entries a client is allowed to store: only `kind`, `text` and
+ * `source` survive; position and `addedAt` are the server's to assign. Empty
+ * or malformed entries are dropped rather than rejected — a note that reads as
+ * nothing stores nothing.
+ */
+function sanitizeNoteEntries(raw: NoteEntryDraft[] | null | undefined): NoteEntryDraft[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((entry): NoteEntryDraft[] => {
+    if (!entry || typeof entry !== "object" || !NOTE_ENTRY_KINDS.has(entry.kind)) return [];
+    const text = typeof entry.text === "string" ? entry.text.trim() : "";
+    let source: NoteEntrySource | null = null;
+    if (entry.source && typeof entry.source === "object") {
+      const displayName =
+        typeof entry.source.displayName === "string" ? entry.source.displayName.trim() : "";
+      const url = typeof entry.source.url === "string" ? entry.source.url.trim() : "";
+      if (displayName || url) source = { displayName, url };
+    }
+    // A bare provenance line is empty text with a source — keep it. Anything
+    // with neither a word nor a source stores nothing.
+    if (!text && !source) return [];
+    return [{ kind: entry.kind, text, source }];
+  });
+}
+
+/**
+ * The notes update: `noteEntries` replaces the set wholesale; a bare `notes`
+ * string is the legacy single-blob form and becomes one `user` entry. Returns
+ * the entries to store, or null when the request sent neither.
+ */
+function applyNotesUpdate(
+  setFields: MusicItemUpdateSet,
+  input: UpdateMusicItemInput,
+): NoteEntryDraft[] | null {
+  if (input.noteEntries !== undefined) {
+    const entries = sanitizeNoteEntries(input.noteEntries);
+    setFields.notes = joinNoteEntries(entries);
+    return entries;
+  }
+  if (input.notes !== undefined) {
+    const trimmed = input.notes?.trim();
+    const entries: NoteEntryDraft[] = trimmed
+      ? [{ kind: "user", text: trimmed, source: null }]
+      : [];
+    setFields.notes = joinNoteEntries(entries);
+    return entries;
+  }
+  return null;
 }
 
 /**
@@ -641,6 +695,7 @@ musicItemRoutes.patch("/:id", async (c) => {
   applyTitleUpdate(setFields, input);
   applyListenStatusUpdate(setFields, input);
   applyDirectUpdateFields(setFields, input);
+  const noteEntries = applyNotesUpdate(setFields, input);
 
   const resolutionError = await applyResolutionUpdate(id, setFields, input);
   if (resolutionError) {
@@ -662,6 +717,12 @@ musicItemRoutes.patch("/:id", async (c) => {
     setFields.updatedAt = new Date();
 
     await db.update(musicItems).set(setFields).where(eq(musicItems.id, id));
+  }
+
+  // The structured notes are replaced after the composed string is written, so
+  // a notes edit is one item update and one entry rewrite — never a partial one.
+  if (noteEntries !== null) {
+    await replaceNoteEntries(id, noteEntries);
   }
 
   const item = await fetchFullItem(id);
