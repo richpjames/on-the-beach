@@ -140,6 +140,7 @@ describe("enrichNotesForItem — finding the links", () => {
       kind: "result",
       notes: null,
       source: null,
+      entry: null,
     });
     expect(deps.stamp).toHaveBeenCalledWith(1);
   });
@@ -180,6 +181,7 @@ describe("enrichNotesForItem — finding the links", () => {
       kind: "result",
       notes: null,
       source: null,
+      entry: null,
     });
     expect(deps.recordSource).not.toHaveBeenCalled();
     expect(deps.fetchHtml).not.toHaveBeenCalled();
@@ -201,6 +203,7 @@ describe("enrichNotesForItem — finding the links", () => {
       kind: "result",
       notes: null,
       source: null,
+      entry: null,
     });
     expect(deps.recordSource).not.toHaveBeenCalled();
     expect(deps.fetchHtml).not.toHaveBeenCalled();
@@ -225,6 +228,7 @@ describe("enrichNotesForItem — finding the links", () => {
       kind: "result",
       notes: null,
       source: null,
+      entry: null,
     });
     expect(deps.stamp).toHaveBeenCalledWith(1);
   });
@@ -279,6 +283,7 @@ describe("enrichNotesForItem — writing the notes", () => {
       kind: "result",
       notes: null,
       source: null,
+      entry: null,
     });
     expect(deps.writeNotes).not.toHaveBeenCalled();
     expect(deps.stamp).toHaveBeenCalledWith(1);
@@ -294,6 +299,7 @@ describe("enrichNotesForItem — writing the notes", () => {
       kind: "result",
       notes: null,
       source: null,
+      entry: null,
     });
     expect(deps.writeNotes).not.toHaveBeenCalled();
     expect(deps.stamp).toHaveBeenCalledWith(1);
@@ -312,6 +318,7 @@ describe("enrichNotesForItem — writing the notes", () => {
       kind: "result",
       notes: null,
       source: null,
+      entry: null,
     });
     expect(deps.writeNotes).not.toHaveBeenCalled();
     expect(deps.stamp).toHaveBeenCalledWith(1);
@@ -323,6 +330,7 @@ describe("enrichNotesForItem — writing the notes", () => {
       kind: "result",
       notes: null,
       source: null,
+      entry: null,
     });
     expect(deps.writeNotes).not.toHaveBeenCalled();
     expect(deps.stamp).toHaveBeenCalledWith(1);
@@ -331,15 +339,22 @@ describe("enrichNotesForItem — writing the notes", () => {
   test("empty notes take the paragraph with its provenance line", async () => {
     const deps = fakeDeps();
     const outcome = await enrichNotesForItem(1, deps);
+    const entry = {
+      kind: "enriched",
+      text: "A paragraph.",
+      source: { displayName: "Wikipedia", url: WIKI_URL },
+    };
     expect(deps.writeNotes).toHaveBeenCalledWith(
       1,
       `A paragraph. — From Wikipedia (${WIKI_URL})`,
+      entry,
       null,
     );
     expect(outcome).toEqual({
       kind: "result",
       notes: `A paragraph. — From Wikipedia (${WIKI_URL})`,
       source: { displayName: "Wikipedia", url: WIKI_URL },
+      entry,
     });
     expect(deps.stamp).toHaveBeenCalledWith(1);
   });
@@ -350,6 +365,7 @@ describe("enrichNotesForItem — writing the notes", () => {
     expect(deps.writeNotes).toHaveBeenCalledWith(
       1,
       `love this one\n\nA paragraph. — From Wikipedia (${WIKI_URL})`,
+      { kind: "enriched", text: "A paragraph.", source: { displayName: "Wikipedia", url: WIKI_URL } },
       "love this one",
     );
   });
@@ -360,6 +376,7 @@ describe("enrichNotesForItem — writing the notes", () => {
       kind: "result",
       notes: null,
       source: null,
+      entry: null,
     });
     expect(deps.stamp).toHaveBeenCalledWith(1);
   });
@@ -378,6 +395,7 @@ describe("enrichNotesForItem — the sentence gate for untrusted paragraphs", ()
       kind: "result",
       notes: null,
       source: null,
+      entry: null,
     });
     expect(deps.writeNotes).not.toHaveBeenCalled();
     expect(deps.stamp).toHaveBeenCalledWith(1);
@@ -396,6 +414,11 @@ describe("enrichNotesForItem — the sentence gate for untrusted paragraphs", ()
     expect(deps.writeNotes).toHaveBeenCalledWith(
       1,
       `In Rainbows arrived as a pay-what-you-want download. — From theguardian.com (${GUARDIAN_URL})`,
+      {
+        kind: "enriched",
+        text: "In Rainbows arrived as a pay-what-you-want download.",
+        source: { displayName: "theguardian.com", url: GUARDIAN_URL },
+      },
       null,
     );
   });
@@ -423,6 +446,7 @@ describe("enrichNotesForItem — the sentence gate for untrusted paragraphs", ()
       kind: "result",
       notes: null,
       source: null,
+      entry: null,
     });
     expect(deps.writeNotes).not.toHaveBeenCalled();
     expect(deps.stamp).toHaveBeenCalledWith(1);
@@ -479,11 +503,16 @@ describe("the guarded notes write", () => {
       artistName: "Notes Artist",
       title: "Guarded Write",
     });
-    expect(await writeEnrichedNotes(created.id, "ingested", null)).toBe(true);
+    const entry = {
+      kind: "enriched" as const,
+      text: "ingested paragraph",
+      source: { displayName: "Wikipedia", url: WIKI_URL },
+    };
+    expect(await writeEnrichedNotes(created.id, "ingested", entry, null)).toBe(true);
     // The row now holds "ingested"; a second enrichment that read null misses.
-    expect(await writeEnrichedNotes(created.id, "stale", null)).toBe(false);
+    expect(await writeEnrichedNotes(created.id, "stale", entry, null)).toBe(false);
     // One that read the current value lands.
-    expect(await writeEnrichedNotes(created.id, "fresh", "ingested")).toBe(true);
+    expect(await writeEnrichedNotes(created.id, "fresh", entry, "ingested")).toBe(true);
 
     const [row] = await db
       .select({ notes: musicItems.notes })
