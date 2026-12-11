@@ -2565,24 +2565,26 @@ private final class InLibraryBadgeLabel: UILabel {
 /// Fetches and caches the cover thumbnails the release picker shows.
 ///
 /// A share extension runs under a hard memory cap, so nothing here ever holds
-/// a decoded full-size cover. The downloaded bytes go straight to ImageIO with
-/// a maximum pixel size, which decodes only the thumbnail a row needs — a
-/// 1600px sleeve costs what a 120px one does — and only that thumbnail is
-/// kept, in a bounded `NSCache` that also gives way under memory pressure.
+/// a decoded full-size cover — or even one cover's bytes in memory: each
+/// download lands in a temp file that ImageIO reads straight from disk with a
+/// maximum pixel size, decoding only the thumbnail a row needs — a 1600px
+/// sleeve costs what a 120px one does — and only that thumbnail is kept, in a
+/// bounded `NSCache` that also gives way under memory pressure.
 ///
 /// A URL several rows share is fetched once, and only a few covers download at
-/// a time so a thirty-entry list never buffers thirty files at once. A cover
-/// that fails leaves its row on the placeholder and affects no other. Pinned
-/// to the main actor: every method runs on the main queue, and the compiler
-/// now knows it too.
+/// a time so a thirty-entry list never queues thirty fetches against the
+/// socket. A cover that fails leaves its row on the placeholder and affects no
+/// other. Pinned to the main actor: every method runs on the main queue, and
+/// the compiler now knows it too.
 @MainActor
 private final class ArtworkLoader {
     /// One loader for the whole extension — a cache only pays off when every
     /// row shares it.
     static let shared = ArtworkLoader()
 
-    /// Downloads in flight at once. Each holds its file's bytes until ImageIO
-    /// has read them, so this is the cap on that memory.
+    /// Downloads in flight at once. The bytes stream to temp files rather
+    /// than buffer in memory, so this caps the network and decode work, not
+    /// the memory — which barely moves whatever the cover's size.
     private let maxConcurrentLoads = 4
 
     /// Decoded thumbnails by cache key — tens of kilobytes each, and capped in
@@ -2611,18 +2613,23 @@ private final class ArtworkLoader {
     /// Keys waiting for a slot, oldest first.
     private var backlog: [String] = []
     private var active = 0
-    /// Covers that failed to load, so a dead link isn't asked for again each
-    /// time its row scrolls back into view.
+    /// Covers whose fetch the server refused (a 4xx — dead link, hotlink
+    /// block). Asked for once, not again as its row scrolls back into view;
+    /// each entry gives way after a short wait, because a 403 can be a
+    /// rate limit that passes rather than a permanent refusal. Transport
+    /// failures and 5xx are never recorded here: they may simply heal.
     private var failed: Set<String> = []
 
     /// Hands `completion` a cover thumbnail: at once when it's cached, later
     /// when it has to be fetched, and nil when the URL isn't one we'll fetch
     /// or the download failed. Main queue only.
     func load(url: URL, maxPixelSize: Int, completion: @escaping (UIImage?) -> Void) {
-        // The shared page names this URL, so treat it as untrusted: only a
-        // plain web address is fetched — never a file or data URL — and
-        // nothing of ours (no ingest key) travels with the request.
-        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
+        // The shared page names this URL, so treat it as untrusted: only an
+        // https address is fetched — ATS refuses plain http to arbitrary
+        // hosts anyway, so accepting http here would build a retry loop
+        // against a wall — and never a file or data URL. Nothing of ours
+        // (no ingest key) travels with the request.
+        guard let scheme = url.scheme?.lowercased(), scheme == "https" else {
             completion(nil)
             return
         }
@@ -2659,26 +2666,61 @@ private final class ArtworkLoader {
             let maxPixelSize = load.maxPixelSize
             var request = URLRequest(url: url)
             request.timeoutInterval = 15
-            URLSession.shared.dataTask(with: request) { data, _, _ in
-                // Decoded here, on the download's queue, straight from the
-                // bytes: a full-size cover is never decoded.
-                let image = data.flatMap { Self.thumbnail(from: $0, maxPixelSize: maxPixelSize) }
+            URLSession.shared.downloadTask(with: request) { tempURL, response, _ in
+                // The bytes never enter memory: they land in a temp file that
+                // ImageIO reads straight from disk, decoding at thumbnail
+                // size. Only a real 2xx body can be cover art — an error
+                // page is never handed to ImageIO here. The whole class runs
+                // inside a share extension under a hard memory cap, and the
+                // URL being fetched is one a shared page named.
+                var image: UIImage?
+                if let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
+                   let tempURL,
+                   let source = CGImageSourceCreateWithURL(
+                       tempURL as CFURL,
+                       [kCGImageSourceShouldCache: false] as CFDictionary
+                   ) {
+                    let options: [CFString: Any] = [
+                        kCGImageSourceCreateThumbnailFromImageAlways: true, // the image itself, not an embedded preview
+                        kCGImageSourceCreateThumbnailWithTransform: true, // honour the file's orientation
+                        kCGImageSourceShouldCacheImmediately: true, // decode now, off the main thread
+                        kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+                    ]
+                    if let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
+                        image = UIImage(cgImage: cgImage)
+                    }
+                }
+                let statusCode = (response as? HTTPURLResponse)?.statusCode
+                if let tempURL { try? FileManager.default.removeItem(at: tempURL) }
                 DispatchQueue.main.async { [weak self] in
-                    self?.finish(key: key, image: image)
+                    self?.finish(key: key, image: image, statusCode: statusCode)
                 }
             }.resume()
         }
     }
 
     /// A download's result, on the main queue: cache it, tell every row that
-    /// was waiting, and let the next download start.
-    private func finish(key: String, image: UIImage?) {
-        guard let load = loads.removeValue(forKey: key) else { return }
+    /// was waiting, and let the next download start. `statusCode` is the
+    /// download's HTTP answer, when it got one at all.
+    private func finish(key: String, image: UIImage?, statusCode: Int?) {
+        // A started download always held a slot, so free it before anything
+        // else — even when its record has already gone, which would otherwise
+        // wedge the loader with every later cover stuck in the backlog.
         active -= 1
+        guard let load = loads.removeValue(forKey: key) else {
+            // The record is already gone — nothing to report to — but the
+            // slot it held is now free, so keep the queue moving or every
+            // later cover stays stuck in the backlog.
+            startNextLoads()
+            return
+        }
         if let image {
             cache.setObject(image, forKey: key as NSString, cost: Self.cost(of: image))
-        } else {
+        } else if let statusCode, (400...499).contains(statusCode) {
             failed.insert(key)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in
+                self?.failed.remove(key)
+            }
         }
         for completion in load.completions {
             completion(image)
@@ -2690,29 +2732,6 @@ private final class ArtworkLoader {
     /// screen scale must not be reused at another.
     private func cacheKey(url: URL, maxPixelSize: Int) -> String {
         "\(maxPixelSize)|\(url.absoluteString)"
-    }
-
-    /// Decodes cover bytes into a thumbnail whose longest edge is
-    /// `maxPixelSize`. ImageIO is asked for that size up front, so it reads
-    /// only the pixels the thumbnail needs instead of decoding the whole image
-    /// and shrinking it afterwards. Runs on the download's queue, off the main
-    /// actor — `nonisolated` like the other statics the download path calls.
-    private nonisolated static func thumbnail(from data: Data, maxPixelSize: Int) -> UIImage? {
-        guard let source = CGImageSourceCreateWithData(
-            data as CFData,
-            [kCGImageSourceShouldCache: false] as CFDictionary
-        ) else { return nil }
-
-        let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true, // the image itself, not an embedded preview
-            kCGImageSourceCreateThumbnailWithTransform: true, // honour the file's orientation
-            kCGImageSourceShouldCacheImmediately: true, // decode now, off the main thread
-            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
-        ]
-        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
-            return nil
-        }
-        return UIImage(cgImage: image)
     }
 
     /// A thumbnail's memory footprint, for the cache's cost accounting.
