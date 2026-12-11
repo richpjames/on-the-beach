@@ -5,12 +5,16 @@
 # cannot say about reviewing this repository.
 
 [config]
-model = "openai/deepseek-v4-pro-0813" # routed to the Qwen Token Plan by the workflow's OPENAI_API_BASE
+model = "openai/glm-5.3-flash:cloud" # routed to Ollama's cloud by the workflow's OPENAI_API_BASE
 fallback_models = []
 custom_model_max_tokens = 128000
-# deepseek-v4-pro-0813 is a reasoning model: reviews can take minutes to
-# answer, and the 120s default timed out on them. Night discount (50% off
-# Credits) applies 22:00–08:00 Beijing time.
+# GLM-5.3 rejects PR-Agent's default "medium" reasoning effort; "high" is its
+# supported level, and the explicit list registers it since LiteLLM doesn't
+# know this model.
+reasoning_effort = "high"
+additional_reasoning_effort_models = ["openai/glm-5.3-flash:cloud"]
+# glm-5.3-flash is a reasoning model: reviews can take minutes to answer,
+# and the 120s default timed out on them.
 ai_timeout = 600
 
 [github_action_config]
