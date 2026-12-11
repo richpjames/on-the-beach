@@ -329,40 +329,45 @@ async function insertMusicItemWithLink(
     description: candidate.description,
   });
 
-  const [inserted] = await db
-    .insert(musicItems)
-    .values({
-      title: capitalize(candidate.title),
-      normalizedTitle: normalize(candidate.title),
-      itemType: candidate.itemType,
-      artistId,
-      listenStatus: overrides?.listenStatus ?? "to-listen",
-      purchaseIntent: overrides?.purchaseIntent ?? "no",
-      notes: joinNoteEntries(noteEntries),
-      artworkUrl: overrides?.artworkUrl ?? candidate.artworkUrl ?? null,
-      label: overrides?.label ?? candidate.label ?? null,
-      year: overrides?.year ?? candidate.year ?? null,
-      country: overrides?.country ?? null,
-      genre: overrides?.genre ?? candidate.genre ?? null,
-      catalogueNumber: overrides?.catalogueNumber ?? null,
-      musicbrainzReleaseId: overrides?.musicbrainzReleaseId ?? null,
-      musicbrainzReleaseGroupId: overrides?.musicbrainzReleaseGroupId ?? null,
-      musicbrainzArtistId: overrides?.musicbrainzArtistId ?? null,
-      discogsReleaseId: overrides?.discogsReleaseId ?? null,
-      discogsMasterId: overrides?.discogsMasterId ?? null,
-      resolutionStatus: overrides?.resolutionStatus ?? null,
-      resolutionAttemptedAt:
-        overrides?.musicbrainzReleaseId || overrides?.discogsReleaseId ? new Date() : null,
-      // Everything through this function came in as a URL, so "link" is the
-      // honest default; the email ingest overrides it with "email".
-      origin: overrides?.origin ?? "link",
-      priceCents: overrides?.priceCents ?? candidate.priceCents ?? null,
-      currency: overrides?.currency ?? candidate.currency,
-      remindAt,
-    })
-    .returning({ id: musicItems.id });
+  // The item row (carrying the composed `notes`) and its entries are written in
+  // one transaction, so the string never outruns its backing entries.
+  const inserted = await db.transaction(async (tx) => {
+    const [row] = await tx
+      .insert(musicItems)
+      .values({
+        title: capitalize(candidate.title),
+        normalizedTitle: normalize(candidate.title),
+        itemType: candidate.itemType,
+        artistId,
+        listenStatus: overrides?.listenStatus ?? "to-listen",
+        purchaseIntent: overrides?.purchaseIntent ?? "no",
+        notes: joinNoteEntries(noteEntries),
+        artworkUrl: overrides?.artworkUrl ?? candidate.artworkUrl ?? null,
+        label: overrides?.label ?? candidate.label ?? null,
+        year: overrides?.year ?? candidate.year ?? null,
+        country: overrides?.country ?? null,
+        genre: overrides?.genre ?? candidate.genre ?? null,
+        catalogueNumber: overrides?.catalogueNumber ?? null,
+        musicbrainzReleaseId: overrides?.musicbrainzReleaseId ?? null,
+        musicbrainzReleaseGroupId: overrides?.musicbrainzReleaseGroupId ?? null,
+        musicbrainzArtistId: overrides?.musicbrainzArtistId ?? null,
+        discogsReleaseId: overrides?.discogsReleaseId ?? null,
+        discogsMasterId: overrides?.discogsMasterId ?? null,
+        resolutionStatus: overrides?.resolutionStatus ?? null,
+        resolutionAttemptedAt:
+          overrides?.musicbrainzReleaseId || overrides?.discogsReleaseId ? new Date() : null,
+        // Everything through this function came in as a URL, so "link" is the
+        // honest default; the email ingest overrides it with "email".
+        origin: overrides?.origin ?? "link",
+        priceCents: overrides?.priceCents ?? candidate.priceCents ?? null,
+        currency: overrides?.currency ?? candidate.currency,
+        remindAt,
+      })
+      .returning({ id: musicItems.id });
 
-  await insertNoteEntries(inserted.id, noteEntries);
+    await insertNoteEntries(row.id, noteEntries, tx);
+    return row;
+  });
 
   await db.insert(musicLinks).values({
     musicItemId: inserted.id,
