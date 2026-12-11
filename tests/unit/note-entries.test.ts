@@ -93,4 +93,24 @@ describe("renderNoteEntry and joinNoteEntries", () => {
   test("joinNoteEntries returns null when there are no entries", () => {
     expect(joinNoteEntries([])).toBeNull();
   });
+
+  test("an entry with both text and a source keeps its words ahead of the provenance", () => {
+    const entry = {
+      kind: "extracted",
+      text: "A brilliant record.",
+      source: { displayName: "Pitchfork", url: "https://pitchfork.com/x" },
+    };
+    expect(renderNoteEntry(entry)).toBe(
+      "A brilliant record. — From Pitchfork (https://pitchfork.com/x)",
+    );
+  });
+
+  test("a source-only entry renders just the provenance, with no stray separator", () => {
+    const entry = {
+      kind: "enriched",
+      text: "",
+      source: { displayName: "Wikipedia", url: "https://en.wikipedia.org/wiki/X" },
+    };
+    expect(renderNoteEntry(entry)).toBe("From Wikipedia (https://en.wikipedia.org/wiki/X)");
+  });
 });
