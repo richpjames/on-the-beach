@@ -314,10 +314,15 @@
   // A dedicated add/edit-notes control that lives with the notes in view mode,
   // so notes can be changed without opening the full edit form. Notes are an
   // ordered list of entries — one per voice — each edited and removed on its
-  // own; the composed string (`currentNotes`) is derived from them.
+  // own.
   // svelte-ignore state_referenced_locally
   let noteEntries = $state<NoteEntry[]>(copyNoteEntries(item.noteEntries ?? []));
   let notesState = $state<"idle" | "editing" | "saving">("idle");
+  // The composed string as last saved/loaded — the client mirror of the server's
+  // `notes`. Typing in the editor is a local draft and must not read as a save,
+  // so the notes-enrichment guard compares against this, not the live entries.
+  // svelte-ignore state_referenced_locally
+  let savedNotes = $state<string | null>(item.notes ?? null);
 
   // The textareas bind straight to entry.text, so the local list must be a
   // deep copy — otherwise editing would mutate `item.noteEntries` in place and
@@ -325,8 +330,6 @@
   function copyNoteEntries(entries: NoteEntry[]): NoteEntry[] {
     return entries.map((e) => ({ ...e, source: e.source ? { ...e.source } : null }));
   }
-
-  const currentNotes = $derived(joinNoteEntries(noteEntries));
 
   function startEditNotes(): void {
     notesState = "editing";
@@ -365,6 +368,7 @@
     // entries, not the values captured at open.
     await invalidateAll();
     noteEntries = copyNoteEntries(item.noteEntries ?? []);
+    savedNotes = item.notes ?? null;
     notesState = "idle";
   }
 
@@ -403,6 +407,7 @@
       // line layers local state over the row, and the server re-stamps the
       // verdict on a hand-corrected match, so it takes the fresh row's too.
       noteEntries = copyNoteEntries(item.noteEntries ?? []);
+      savedNotes = item.notes ?? null;
       resolved = {
         resolution_status: item.resolution_status,
         musicbrainz_release_id: item.musicbrainz_release_id,
@@ -659,8 +664,8 @@
   // only avoid an obviously redundant request when the notes already read as
   // prose.
   onMount(() => {
-    if (currentNotes && isAtLeastASentence(currentNotes)) return;
-    const notesAtRequest = currentNotes;
+    if (savedNotes && isAtLeastASentence(savedNotes)) return;
+    const notesAtRequest = savedNotes;
     const itemIdAtRequest = item.id;
     apiFetch(`/api/release/notes-lookup/${itemIdAtRequest}`, { method: "POST" })
       .then((r) => (r.ok ? r.json() : null))
@@ -672,7 +677,7 @@
         // Notes saved while the lookup was in flight win — apply only when
         // nothing has changed since the ask, the client-side mirror of the
         // server's guarded write.
-        if (currentNotes !== notesAtRequest) return;
+        if (savedNotes !== notesAtRequest) return;
         // Append the enriched entry the server stored, so the structured notes
         // stay in step with the composed string without a second fetch.
         const position = noteEntries.reduce((max, e) => Math.max(max, e.position), -1) + 1;
@@ -680,6 +685,7 @@
           ...noteEntries,
           { ...result.entry, position, addedAt: new Date().toISOString() },
         ];
+        savedNotes = joinNoteEntries(noteEntries);
       })
       .catch(() => {});
   });
