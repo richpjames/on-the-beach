@@ -679,19 +679,31 @@
         // nothing has changed since the ask, the client-side mirror of the
         // server's guarded write.
         if (savedNotes !== notesAtRequest) return;
-        // The server has now appended the enriched entry. Mirror its composed
-        // string so the guard stays in step, but only adopt the entry into the
-        // live list while the editor is closed — an unsaved draft must not be
-        // polluted by a paragraph that landed mid-edit.
-        savedEntries = copyNoteEntries(
-          (savedEntries ?? []).concat({
-            ...result.entry,
-            position: savedEntries.length,
-            addedAt: new Date().toISOString(),
-          }),
-        );
-        if (notesState !== "idle") return;
-        noteEntries = copyNoteEntries(savedEntries);
+        // The server has now appended the enriched entry. Mirror it into the
+        // saved baseline so the guard and cancel stay in step, and into the
+        // live list additively — a save made while the editor is open must
+        // not drop a paragraph the server stored moments earlier, so the
+        // entry is appended to the draft rather than left out of it.
+        const enriched = {
+          ...result.entry,
+          position:
+            (savedEntries ?? []).reduce((max, e) => Math.max(max, e.position), -1) + 1,
+          addedAt: new Date().toISOString(),
+        };
+        savedEntries = copyNoteEntries((savedEntries ?? []).concat(enriched));
+        if (notesState === "idle") {
+          noteEntries = copyNoteEntries(savedEntries);
+        } else {
+          // Append, never replace: the user's in-progress edits stay theirs,
+          // and the enrichment joins them instead of being lost on the save.
+          noteEntries = [
+            ...noteEntries,
+            {
+              ...enriched,
+              position: noteEntries.reduce((max, e) => Math.max(max, e.position), -1) + 1,
+            },
+          ];
+        }
       })
       .catch(() => {});
   });
