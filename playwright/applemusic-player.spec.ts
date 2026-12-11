@@ -89,15 +89,20 @@ async function stubMusicKit(page: Page): Promise<void> {
     };
     w.__otbMusicKit = {
       setState,
-      // The SDK's own controller moving the album on after a track ends.
+      // The SDK's own controller moving the album on after a track ends; at
+      // the end of the queue it reports `completed` instead.
       nextTrack(): void {
-        instance.nowPlayingItemIndex += 1;
-        instance.nowPlayingItem = tracks[instance.nowPlayingItemIndex];
-        instance.queue.position = instance.nowPlayingItemIndex;
-        instance.currentPlaybackTime = 0;
-        fire("nowPlayingItemDidChange");
-        fire("queuePositionDidChange");
-        setState(2);
+        if (instance.nowPlayingItemIndex < tracks.length - 1) {
+          instance.nowPlayingItemIndex += 1;
+          instance.nowPlayingItem = tracks[instance.nowPlayingItemIndex];
+          instance.queue.position = instance.nowPlayingItemIndex;
+          instance.currentPlaybackTime = 0;
+          fire("nowPlayingItemDidChange");
+          fire("queuePositionDidChange");
+          setState(2);
+        } else {
+          setState(10);
+        }
       },
     };
   });
