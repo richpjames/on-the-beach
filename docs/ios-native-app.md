@@ -69,14 +69,29 @@ for free by building the same targets with **Mac Catalyst** (see [Enable macOS
   lists, rating, and reminder are sent, and the in-flight spinner / error alert appear
   on the screen you're on.
 - **Sharing a page with several releases** (e.g. a best-of-the-year blog post) works
-  like the web app's link picker. The server answers `POST /api/ingest/link` with
-  `409 ambiguous_link` and the extracted candidates instead of adding anything; the
-  extension pushes a **release picker** (same Winamp-playlist styling as the list
-  picker) listing each release with a checkmark toggle and a "Select all" row. Its
-  Add button re-posts the same link with `selectedCandidateIds`, and the server
-  creates one item per chosen release — all filed into the same lists, with the same
-  note and reminder. Going back instead keeps everything typed so far and adds
-  nothing.
+  like the web app's link picker. Reading a long list means fetching the whole page,
+  so the first `POST /api/ingest/link` can take a while: the form shows **"Reading
+  the page…"** beside its spinner while it waits. (The sheet can't tell a roundup
+  from any other page before the server answers, so the caption says "page" —
+  "Reading the list…" would be wrong for an ordinary album share.) When the page
+  names several releases the server answers `409 ambiguous_link` with the extracted
+  candidates instead of adding anything, and the extension pushes a **release
+  picker** (same Winamp-playlist styling as the list picker). Each release is a
+  compact row in the article's own order — a best-of list reads 30 → 1 — showing the
+  entry's cover art as a small thumbnail, its rank as the article prints it ("30."),
+  then the title and artist. Covers are fetched a few rows at a time and shrunk to
+  thumbnail size before they're decoded, so a long list never holds thirty full-size
+  sleeves in the share sheet's small memory budget; a page that offers no art (or a
+  cover that fails to load) shows a dim note glyph in a sunken navy well instead.
+  Every row has a checkmark toggle, and a "Select all" row sits above them. A
+  release already in your library is marked **"In your list"** and starts unchecked,
+  but can still be picked — the server skips it and says so. "Select all" leaves
+  those rows out, and turns into "Select none" once everything else is checked.
+  The picker's Add button re-posts the same link with `selectedCandidateIds`, and the
+  server creates one item per chosen release — all filed into the same lists, with
+  the same note and reminder. The toast then reports both sides of a mixed pick:
+  "Added 27 releases, 3 already in your list". Going back instead keeps everything
+  typed so far and adds nothing.
 - **Sharing images** works the same way. When the payload is photos rather than a
   link (e.g. record covers shared from Photos), the extension shows the same compose
   form — with an image preview above the note — and the same note, list, rating, and
@@ -103,7 +118,9 @@ for free by building the same targets with **Mac Catalyst** (see [Enable macOS
   all are dropped from the selection; the share is only reported unreadable when
   none of them survive.
 - Posting is **synchronous**: the form stays on screen showing an "Adding…" spinner
-  until the request finishes. On success it flashes a brief checkmark toast built
+  until the request finishes — with a caption beside it when the wait is a long one,
+  "Reading the page…" while the server reads a shared link or "2 of 5" for a queue of
+  photos. On success it flashes a brief checkmark toast built
   from the server's response — "Added", "Added to Jazz, Chill", or "Already saved"
   for a duplicate — then dismisses; on failure it presents a blocking error alert
   (a deliberate departure from Apple's `SLComposeServiceViewController`, which
