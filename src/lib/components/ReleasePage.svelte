@@ -314,15 +314,16 @@
   // A dedicated add/edit-notes control that lives with the notes in view mode,
   // so notes can be changed without opening the full edit form. Notes are an
   // ordered list of entries — one per voice — each edited and removed on its
-  // own.
+  // own. `noteEntries` is the working list the editor binds to; `savedEntries`
+  // is the last version synced with the server, which cancel restores and the
+  // notes-enrichment guard compares against.
   // svelte-ignore state_referenced_locally
   let noteEntries = $state<NoteEntry[]>(copyNoteEntries(item.noteEntries ?? []));
-  let notesState = $state<"idle" | "editing" | "saving">("idle");
-  // The composed string as last saved/loaded — the client mirror of the server's
-  // `notes`. Typing in the editor is a local draft and must not read as a save,
-  // so the notes-enrichment guard compares against this, not the live entries.
   // svelte-ignore state_referenced_locally
-  let savedNotes = $state<string | null>(item.notes ?? null);
+  let savedEntries = $state<NoteEntry[]>(copyNoteEntries(item.noteEntries ?? []));
+  let notesState = $state<"idle" | "editing" | "saving">("idle");
+
+  const savedNotes = $derived(joinNoteEntries(savedEntries));
 
   // The textareas bind straight to entry.text, so the local list must be a
   // deep copy — otherwise editing would mutate `item.noteEntries` in place and
@@ -336,7 +337,7 @@
   }
 
   function cancelEditNotes(): void {
-    noteEntries = copyNoteEntries(item.noteEntries ?? []);
+    noteEntries = copyNoteEntries(savedEntries);
     notesState = "idle";
   }
 
@@ -368,7 +369,7 @@
     // entries, not the values captured at open.
     await invalidateAll();
     noteEntries = copyNoteEntries(item.noteEntries ?? []);
-    savedNotes = item.notes ?? null;
+    savedEntries = copyNoteEntries(item.noteEntries ?? []);
     notesState = "idle";
   }
 
@@ -407,7 +408,7 @@
       // line layers local state over the row, and the server re-stamps the
       // verdict on a hand-corrected match, so it takes the fresh row's too.
       noteEntries = copyNoteEntries(item.noteEntries ?? []);
-      savedNotes = item.notes ?? null;
+      savedEntries = copyNoteEntries(item.noteEntries ?? []);
       resolved = {
         resolution_status: item.resolution_status,
         musicbrainz_release_id: item.musicbrainz_release_id,
@@ -678,14 +679,19 @@
         // nothing has changed since the ask, the client-side mirror of the
         // server's guarded write.
         if (savedNotes !== notesAtRequest) return;
-        // Append the enriched entry the server stored, so the structured notes
-        // stay in step with the composed string without a second fetch.
-        const position = noteEntries.reduce((max, e) => Math.max(max, e.position), -1) + 1;
-        noteEntries = [
-          ...noteEntries,
-          { ...result.entry, position, addedAt: new Date().toISOString() },
-        ];
-        savedNotes = joinNoteEntries(noteEntries);
+        // The server has now appended the enriched entry. Mirror its composed
+        // string so the guard stays in step, but only adopt the entry into the
+        // live list while the editor is closed — an unsaved draft must not be
+        // polluted by a paragraph that landed mid-edit.
+        savedEntries = copyNoteEntries(
+          (savedEntries ?? []).concat({
+            ...result.entry,
+            position: savedEntries.length,
+            addedAt: new Date().toISOString(),
+          }),
+        );
+        if (notesState !== "idle") return;
+        noteEntries = copyNoteEntries(savedEntries);
       })
       .catch(() => {});
   });
@@ -964,6 +970,7 @@
                 <div class="release-page__note-edit-row">
                   <textarea
                     class="input release-page__notes-editor"
+                    aria-label={`Note ${entry.position + 1}`}
                     bind:value={entry.text}
                   ></textarea>
                   <button
