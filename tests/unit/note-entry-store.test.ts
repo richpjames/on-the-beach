@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import { inArray } from "drizzle-orm";
 import { Hono } from "hono";
 
@@ -11,6 +11,13 @@ import { fetchNoteEntries, insertNoteEntries } from "../../app/note-entry-store"
 // The note-entry store's round-trip: entries are written alongside the composed
 // string and read back ordered, and the update path replaces the set wholesale
 // while recomputing `notes`.
+
+// Freshly created items kick off background lookups; keep them off the network
+// (and off other files' mocked fetch) the same way the other DB test files do.
+const ENV_BEFORE = {
+  OTB_DISABLE_EXTERNAL_LOOKUPS: process.env.OTB_DISABLE_EXTERNAL_LOOKUPS,
+};
+process.env.OTB_DISABLE_EXTERNAL_LOOKUPS = "1";
 
 const createdIds: number[] = [];
 
@@ -32,6 +39,15 @@ afterEach(async () => {
   if (createdIds.length === 0) return;
   await db.delete(musicItems).where(inArray(musicItems.id, createdIds));
   createdIds.length = 0;
+});
+
+// Restore the env flag so it doesn't leak into whichever file runs next — bun
+// runs the whole suite in one process, and file order isn't stable.
+afterAll(() => {
+  for (const [key, value] of Object.entries(ENV_BEFORE)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
 });
 
 describe("note entries round-trip through the store", () => {
