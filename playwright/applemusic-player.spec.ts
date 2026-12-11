@@ -125,12 +125,20 @@ async function seedAppleMusicRelease(request: APIRequestContext) {
   return id;
 }
 
+/**
+ * No on-view catalogue verdict may land mid-test (the worker fixture already
+ * disables external lookups server-side; stub the endpoint too).
+ */
+async function stubResolutionLookup(page: Page, ...itemIds: number[]): Promise<void> {
+  for (const itemId of itemIds) {
+    await page.route(`**/api/release/resolution-lookup/${itemId}`, (route) =>
+      route.fulfill({ json: { skipped: true } }),
+    );
+  }
+}
+
 async function startAppleMusicPlayback(page: Page, id: number): Promise<void> {
-  // No on-view catalogue verdict may land mid-test (the worker fixture already
-  // disables external lookups server-side; stub the endpoint too).
-  await page.route(`**/api/release/resolution-lookup/${id}`, (route) =>
-    route.fulfill({ json: { skipped: true } }),
-  );
+  await stubResolutionLookup(page, id);
   await page.goto(`/r/${id}`);
   await page.locator(".release-page__actions .release-page__listen-btn").click();
   await expect(page.locator("#apple-music-player")).toBeVisible();
@@ -203,9 +211,7 @@ test("the release finishing advances to the queued release", async ({ page, requ
       body: '<!doctype html><html><body style="margin:0"><div style="position:absolute;inset:0;background:#b7c9c2"></div></body></html>',
     }),
   );
-  await page.route(`**/api/release/resolution-lookup/${id}`, (route) =>
-    route.fulfill({ json: { skipped: true } }),
-  );
+  await stubResolutionLookup(page, id, nextId);
 
   // Enter from the to-listen view so the release page's nav links back to it
   // (all navigation client-side — a full load would reset the player actor).
