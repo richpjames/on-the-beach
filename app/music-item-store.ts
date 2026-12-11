@@ -10,16 +10,20 @@ import {
 } from "../adapters/db/schema";
 import { normalize, capitalize } from "../domain/text";
 import { isVariousArtistsName } from "../domain/item-types";
+import { joinNoteEntries } from "../domain/note-entries";
 import { enrichSecondaryLinkInBackground } from "./secondary-link-enrichment";
 import { enrichNotesInBackground } from "./notes-enrichment";
 import { fetchSuggestionInBackground } from "./suggestions";
 import { fullItemSelect } from "./queries/full-item-select";
+import { fetchNoteEntries, insertNoteEntries } from "./note-entry-store";
 import {
   NO_SOURCE_CAPABILITIES,
   type CreateMusicItemInput,
   type DuplicateItemPayload,
   type MusicItemFull,
   type MusicItemLink,
+  type NoteEntry,
+  type NoteEntryDraft,
 } from "../domain/types";
 
 // ---------------------------------------------------------------------------
@@ -245,8 +249,10 @@ export async function fetchFullItem(id: number): Promise<MusicItemFull | null> {
     ...(rows[0] as unknown as MusicItemFull),
     stacks: [] as Array<{ id: number; name: string }>,
     links: [] as MusicItemLink[],
+    noteEntries: [] as NoteEntry[],
   };
   item.stacks = stackRows.map((r) => ({ id: r.id, name: r.name }));
+  item.noteEntries = await fetchNoteEntries(id);
   // The source join is a LEFT one, so a link to somewhere we don't model has no
   // capabilities of its own — it promises nothing rather than defaulting to
   // playable.
@@ -341,6 +347,14 @@ export async function createMusicItemDirect(
     artistId = await getOrCreateArtist(artistName);
   }
 
+  // A direct item carries a single user note, if any — one entry, not a
+  // composed string. The composed `notes` column is its join, kept for clients
+  // that still read the string.
+  const userNote = overrides.notes?.trim();
+  const noteEntries: NoteEntryDraft[] = userNote
+    ? [{ kind: "user", text: userNote, source: null }]
+    : [];
+
   const [inserted] = await db
     .insert(musicItems)
     .values({
@@ -350,7 +364,7 @@ export async function createMusicItemDirect(
       artistId,
       listenStatus: overrides.listenStatus ?? "to-listen",
       purchaseIntent: overrides.purchaseIntent ?? "no",
-      notes: overrides.notes ?? null,
+      notes: joinNoteEntries(noteEntries),
       artworkUrl: overrides.artworkUrl ?? null,
       label: overrides.label ?? null,
       year: overrides.year ?? null,
@@ -372,6 +386,8 @@ export async function createMusicItemDirect(
       origin: overrides.origin ?? "unknown",
     })
     .returning({ id: musicItems.id });
+
+  await insertNoteEntries(inserted.id, noteEntries);
 
   const item = await fetchFullItem(inserted.id);
   if (!item) {

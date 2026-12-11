@@ -15,6 +15,9 @@ import {
   isKnownLinkSource,
   linkSourceForUrl,
 } from "../domain/link-sources";
+import { enrichedNoteDraft } from "../domain/note-entries";
+import { appendNoteEntry } from "./note-entry-store";
+import type { NoteEntryDraft } from "../domain/types";
 
 // ---------------------------------------------------------------------------
 // Notes enrichment — the first paragraph of the release's best external link
@@ -119,11 +122,14 @@ export async function setLinkSourceRank(host: string, rank: number): Promise<boo
  * Store the enriched notes, but only if the row still holds exactly what the
  * enrichment read — a note the user typed while the page was being fetched
  * outranks anything ingested. SQLite's `IS` compares nulls equal, so an
- * empty-note row is guarded the same way. Returns whether the write landed.
+ * empty-note row is guarded the same way. On a hit, the `enriched` entry is
+ * appended to the structured notes alongside the composed string, so the two
+ * never drift apart. Returns whether the write landed.
  */
 export async function writeEnrichedNotes(
   itemId: number,
   notes: string,
+  entry: NoteEntryDraft,
   expectedNotes: string | null,
 ): Promise<boolean> {
   const written = await db
@@ -131,7 +137,9 @@ export async function writeEnrichedNotes(
     .set({ notes })
     .where(and(eq(musicItems.id, itemId), sql`${musicItems.notes} IS ${expectedNotes}`))
     .returning({ id: musicItems.id });
-  return written.length > 0;
+  if (written.length === 0) return false;
+  await appendNoteEntry(itemId, entry);
+  return true;
 }
 
 export async function stampNotesEnrichment(itemId: number): Promise<void> {
@@ -154,6 +162,7 @@ export type ExtractParagraphFn = (html: string, host: string) => ExtractedParagr
 export type WriteNotesFn = (
   itemId: number,
   notes: string,
+  entry: NoteEntryDraft,
   expectedNotes: string | null,
 ) => Promise<boolean>;
 export type StampNotesFn = (itemId: number) => Promise<void>;
@@ -213,6 +222,8 @@ export type NotesEnrichmentOutcome =
       notes: string | null;
       /** The link the paragraph came from, when one was ingested. */
       source: { displayName: string; url: string } | null;
+      /** The enriched entry the write appended, when one landed. */
+      entry: NoteEntryDraft | null;
     };
 
 /**
@@ -251,7 +262,7 @@ export async function enrichNotesForItem(
       item.musicbrainzReleaseGroupId ?? (await deps.resolveGroupId(item.musicbrainzReleaseId!));
     if (!groupId) {
       await deps.stamp(itemId);
-      return { kind: "result", notes: null, source: null };
+      return { kind: "result", notes: null, source: null, entry: null };
     }
     relations = await deps.fetchUrlRelations(groupId);
   } catch (err) {
@@ -270,7 +281,7 @@ export async function enrichNotesForItem(
   }
   if (candidates.length === 0) {
     await deps.stamp(itemId);
-    return { kind: "result", notes: null, source: null };
+    return { kind: "result", notes: null, source: null, entry: null };
   }
 
   const ranks = await deps.getRanks();
@@ -299,16 +310,18 @@ export async function enrichNotesForItem(
   const trusted = extracted !== null && isKnownLinkSource(best.host) && extracted.scoped;
   if (!extracted || (!trusted && !isAtLeastASentence(extracted.text))) {
     await deps.stamp(itemId);
-    return { kind: "result", notes: null, source: null };
+    return { kind: "result", notes: null, source: null, entry: null };
   }
 
   const notes = composeEnrichedNotes(item.notes, extracted.text, best.displayName, best.url);
-  const written = await deps.writeNotes(itemId, notes, item.notes);
+  const entry = enrichedNoteDraft(extracted.text, best.displayName, best.url);
+  const written = await deps.writeNotes(itemId, notes, entry, item.notes);
   await deps.stamp(itemId);
   return {
     kind: "result",
     notes: written ? notes : null,
     source: written ? { displayName: best.displayName, url: best.url } : null,
+    entry: written ? entry : null,
   };
 }
 

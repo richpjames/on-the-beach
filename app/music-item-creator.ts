@@ -10,12 +10,14 @@ import {
   type ParsedUrl,
 } from "../adapters/registry";
 import { isValidUrl, normalize, capitalize } from "../domain/text";
+import { composeNoteEntries, joinNoteEntries } from "../domain/note-entries";
 import { hostSourceForUrl } from "../domain/host-source";
 import { scrapeUrl, UnsupportedMusicLinkError } from "./scrape";
 import { remindAtForReleaseDate } from "../domain/release-dates";
 import { getArtistWatchSettings } from "./settings";
 import { enrichSecondaryLinkInBackground, saveLink } from "./secondary-link-enrichment";
 import { enrichNotesInBackground } from "./notes-enrichment";
+import { insertNoteEntries } from "./note-entry-store";
 import {
   pickPrimaryReleaseCandidate,
   extractReleaseCandidatesFromWebText,
@@ -100,6 +102,13 @@ export type { ItemWithStacks } from "../domain/hydrate-item-stacks";
 // Shared creation logic
 // ---------------------------------------------------------------------------
 
+/** The page a release was lifted off, for the provenance entry — see `pageSource`. */
+interface PageSourceInput {
+  url: string;
+  /** The listing page's own title, when the scrape found one. */
+  displayName: string | null;
+}
+
 interface ReleaseCandidateInput {
   candidateId?: string;
   title: string;
@@ -119,8 +128,12 @@ interface ReleaseCandidateInput {
   year?: number;
   genre?: string;
   label?: string;
-  /** Provenance line for a release lifted off a page that named several — see `formatPageSourceNote`. */
-  sourceNote?: string;
+  /**
+   * The page a release was lifted off, when it named several — provenance kept
+   * as structure (`displayName` + `url`) so the release page can render it as a
+   * link rather than parse a "From X (url)" suffix. See `formatPageSourceNote`.
+   */
+  pageSource?: PageSourceInput;
   /** What the copy costs, where the source names a price (the eBay enricher does). */
   priceCents?: number;
   currency?: string;
@@ -138,43 +151,10 @@ interface ReleaseCandidateInput {
   inLibrary?: boolean;
 }
 
-const MAX_SOURCE_NOTE_TITLE_CHARS = 120;
-
-/**
- * The provenance line stamped on items pulled off a page listing several
- * releases. A single item's title says nothing about the round-up, chart, or
- * label page it came from, so record the page itself: its title when the
- * scrape found one, and the URL either way.
- */
-export function formatPageSourceNote(url: string, pageTitle?: string): string {
-  const title = pageTitle?.replace(/\s+/g, " ").trim();
-  if (!title) return `From ${url}`;
-
-  const truncated =
-    title.length > MAX_SOURCE_NOTE_TITLE_CHARS
-      ? `${title.slice(0, MAX_SOURCE_NOTE_TITLE_CHARS - 1).trimEnd()}…`
-      : title;
-  return `From ${truncated} (${url})`;
-}
-
-/**
- * Compose the stored note: the entry's editorial prose first, then whatever
- * note the request supplied, then the page's provenance line — last, so the
- * writing reads before the bookkeeping. Parts are joined verbatim with a blank
- * line between them (prose paragraphs keep their own spacing); no cap. Returns
- * null when there's nothing to store.
- */
-function composeNotes(
-  notes: string | null | undefined,
-  sourceNote?: string,
-  description?: string | null,
-): string | null {
-  const parts = [description, notes, sourceNote]
-    .map((part) => part?.trim())
-    .filter((part): part is string => Boolean(part));
-
-  return parts.length ? parts.join("\n\n") : null;
-}
+// `formatPageSourceNote` lives in domain/note-entries.ts with the other
+// note-entry logic; re-exported here so existing importers (and the tests)
+// keep their import path.
+export { formatPageSourceNote } from "../domain/note-entries";
 
 /**
  * The schedule a scraped release date earns, or null for one that's already
@@ -343,6 +323,12 @@ async function insertMusicItemWithLink(
 
   const remindAt = await remindAtForScrapedRelease(candidate.releaseDate);
 
+  const noteEntries = composeNoteEntries({
+    userNote: overrides?.notes,
+    pageSource: candidate.pageSource,
+    description: candidate.description,
+  });
+
   const [inserted] = await db
     .insert(musicItems)
     .values({
@@ -352,7 +338,7 @@ async function insertMusicItemWithLink(
       artistId,
       listenStatus: overrides?.listenStatus ?? "to-listen",
       purchaseIntent: overrides?.purchaseIntent ?? "no",
-      notes: composeNotes(overrides?.notes, candidate.sourceNote, candidate.description),
+      notes: joinNoteEntries(noteEntries),
       artworkUrl: overrides?.artworkUrl ?? candidate.artworkUrl ?? null,
       label: overrides?.label ?? candidate.label ?? null,
       year: overrides?.year ?? candidate.year ?? null,
@@ -375,6 +361,8 @@ async function insertMusicItemWithLink(
       remindAt,
     })
     .returning({ id: musicItems.id });
+
+  await insertNoteEntries(inserted.id, noteEntries);
 
   await db.insert(musicLinks).values({
     musicItemId: inserted.id,
@@ -571,7 +559,7 @@ async function resolveMarketplaceListing(
 function mapReleaseCandidate(
   release: ExtractedReleaseCandidate,
   scraped: ScrapedMetadata | null,
-  sourceNote: string | undefined,
+  pageSource: PageSourceInput | undefined,
   overrides?: Partial<CreateMusicItemInput>,
 ): ReleaseCandidateInput {
   const releaseLink = release.url ? parseUrl(release.url) : null;
@@ -586,7 +574,7 @@ function mapReleaseCandidate(
     evidence: release.evidence,
     isPrimary: release.isPrimary,
     ...(releaseLink ? { url: releaseLink.normalizedUrl, source: releaseLink.source } : {}),
-    sourceNote,
+    pageSource,
     description: release.description ?? null,
     ...(release.rank !== undefined ? { rank: release.rank } : {}),
     ...(release.label ? { label: release.label } : {}),
@@ -646,7 +634,7 @@ async function selectReleaseCandidates(
   parsed: ParsedUrl,
   extractedCandidates: ReleaseCandidateInput[],
   overrides?: Partial<CreateMusicItemInput>,
-  pageFallback?: { artworkUrl?: string | null; sourceNote?: string; listicle?: boolean },
+  pageFallback?: { artworkUrl?: string | null; pageSource?: PageSourceInput; listicle?: boolean },
 ): Promise<ResolveOutput> {
   const selectedCandidates = resolveSelectedCandidates(extractedCandidates, overrides);
 
@@ -687,7 +675,7 @@ async function selectReleaseCandidates(
           artistName: overrides.artistName?.trim() || undefined,
           itemType: overrides?.itemType ?? "album",
           artworkUrl: overrides?.artworkUrl ?? pageFallback?.artworkUrl ?? null,
-          sourceNote: pageFallback?.sourceNote,
+          pageSource: pageFallback?.pageSource,
         },
       ],
     };
@@ -713,7 +701,7 @@ async function selectReleaseCandidates(
         // The page mentioned others but is mainly about this release — it *is*
         // the release's page, so its own URL is the link to keep, and a
         // provenance note would only repeat what that link already says.
-        candidates: [{ ...chosen, url: undefined, source: undefined, sourceNote: undefined }],
+        candidates: [{ ...chosen, url: undefined, source: undefined, pageSource: undefined }],
       };
     }
   }
@@ -757,13 +745,16 @@ async function resolveReleaseCandidates(
     // (a Pitchfork best-of list): route through the multi-candidate flow, with
     // the listing flag so URL dedupe runs per release, not per listing.
     if (knownReleases.length > 1) {
-      const sourceNote = formatPageSourceNote(parsed.normalizedUrl, scraped?.pageTitle);
+      const pageSource = {
+        url: parsed.normalizedUrl,
+        displayName: scraped?.pageTitle ?? null,
+      };
       const candidates = knownReleases.map((release) =>
-        mapReleaseCandidate(release, scraped, sourceNote, overrides),
+        mapReleaseCandidate(release, scraped, pageSource, overrides),
       );
       const resolved = await selectReleaseCandidates(parsed, candidates, overrides, {
         artworkUrl: scraped?.imageUrl ?? null,
-        sourceNote,
+        pageSource,
         listicle: scraped?.listicle === true,
       });
       return { ...resolved, listingNamesSeveralReleases: true };
@@ -813,13 +804,13 @@ async function resolveReleaseCandidates(
   // than a release page: which page an item came off is worth keeping, so every
   // item created from it gets the page stamped on its notes. A page that named
   // just the one release needs no such note — its link says it all.
-  const sourceNote =
+  const pageSource =
     releases.length > 1
-      ? formatPageSourceNote(parsed.normalizedUrl, scraped?.pageTitle)
+      ? { url: parsed.normalizedUrl, displayName: scraped?.pageTitle ?? null }
       : undefined;
 
   const extractedCandidates = releases.map((release) =>
-    mapReleaseCandidate(release, scraped, sourceNote, overrides),
+    mapReleaseCandidate(release, scraped, pageSource, overrides),
   );
 
   if (extractedCandidates.length === 0) {
@@ -834,7 +825,7 @@ async function resolveReleaseCandidates(
 
   return selectReleaseCandidates(parsed, extractedCandidates, overrides, {
     artworkUrl: scraped?.imageUrl ?? null,
-    sourceNote,
+    pageSource,
     listicle: scraped?.listicle === true,
   });
 }
