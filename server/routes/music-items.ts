@@ -128,7 +128,9 @@ function sanitizeNoteEntries(raw: NoteEntryDraft[] | null | undefined): NoteEntr
       const displayName =
         typeof entry.source.displayName === "string" ? entry.source.displayName.trim() : "";
       const url = typeof entry.source.url === "string" ? entry.source.url.trim() : "";
-      if (displayName || url) source = { displayName, url };
+      // The source URL is rendered as a link, so it must be an http(s) URL —
+      // a `javascript:` or other scheme is dropped rather than stored.
+      if ((displayName || url) && isValidUrl(url)) source = { displayName, url };
     }
     // A bare provenance line is empty text with a source — keep it. Anything
     // with neither a word nor a source stores nothing.
@@ -716,13 +718,14 @@ musicItemRoutes.patch("/:id", async (c) => {
   if (Object.keys(setFields).length > 0) {
     setFields.updatedAt = new Date();
 
-    await db.update(musicItems).set(setFields).where(eq(musicItems.id, id));
-  }
-
-  // The structured notes are replaced after the composed string is written, so
-  // a notes edit is one item update and one entry rewrite — never a partial one.
-  if (noteEntries !== null) {
-    await replaceNoteEntries(id, noteEntries);
+    // The structured notes and the composed string are written in one
+    // transaction, so a notes edit is never left half-applied.
+    await db.transaction(async (tx) => {
+      await tx.update(musicItems).set(setFields).where(eq(musicItems.id, id));
+      if (noteEntries !== null) {
+        await replaceNoteEntries(id, noteEntries, tx);
+      }
+    });
   }
 
   const item = await fetchFullItem(id);

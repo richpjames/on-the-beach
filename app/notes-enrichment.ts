@@ -123,8 +123,9 @@ export async function setLinkSourceRank(host: string, rank: number): Promise<boo
  * enrichment read — a note the user typed while the page was being fetched
  * outranks anything ingested. SQLite's `IS` compares nulls equal, so an
  * empty-note row is guarded the same way. On a hit, the `enriched` entry is
- * appended to the structured notes alongside the composed string, so the two
- * never drift apart. Returns whether the write landed.
+ * appended to the structured notes alongside the composed string, inside one
+ * transaction so the string never outruns its backing entry. Returns whether
+ * the write landed.
  */
 export async function writeEnrichedNotes(
   itemId: number,
@@ -132,14 +133,16 @@ export async function writeEnrichedNotes(
   entry: NoteEntryDraft,
   expectedNotes: string | null,
 ): Promise<boolean> {
-  const written = await db
-    .update(musicItems)
-    .set({ notes })
-    .where(and(eq(musicItems.id, itemId), sql`${musicItems.notes} IS ${expectedNotes}`))
-    .returning({ id: musicItems.id });
-  if (written.length === 0) return false;
-  await appendNoteEntry(itemId, entry);
-  return true;
+  return db.transaction(async (tx) => {
+    const written = await tx
+      .update(musicItems)
+      .set({ notes })
+      .where(and(eq(musicItems.id, itemId), sql`${musicItems.notes} IS ${expectedNotes}`))
+      .returning({ id: musicItems.id });
+    if (written.length === 0) return false;
+    await appendNoteEntry(itemId, entry, tx);
+    return true;
+  });
 }
 
 export async function stampNotesEnrichment(itemId: number): Promise<void> {
