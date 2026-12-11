@@ -1,6 +1,7 @@
 import UIKit
 import UniformTypeIdentifiers
 import MobileCoreServices
+import ImageIO
 
 /// Native share-sheet entry point for On The Beach.
 ///
@@ -17,6 +18,7 @@ import MobileCoreServices
 /// Unlike Apple's `SLComposeServiceViewController` (which swooshes away the
 /// instant you tap Post, leaving nowhere to report a failure), this is a custom
 /// form: the post is synchronous. We stay on screen with an "Adding…" spinner
+/// — "Reading the page…" beside it while the server reads a shared link —
 /// until the request finishes, flash a brief "Added" confirmation toast before
 /// dismissing on success, and present a blocking error alert on failure.
 /// Networking, the toast, and alerts live here in the container — which
@@ -71,6 +73,14 @@ final class ShareViewController: UIViewController {
             let candidateId: String
             let artist: String?
             let title: String
+            /// The entry's own cover art — never the listing page's banner.
+            let artworkUrl: String?
+            /// The entry's rank in the list, where the page numbered it.
+            let rank: Int?
+            /// Already in the library: the picker marks the row "In your
+            /// list" and starts it unchecked, but it stays selectable — the
+            /// server skips it and reports the count.
+            let inLibrary: Bool?
         }
 
         let kind: String
@@ -252,6 +262,14 @@ final class ShareViewController: UIViewController {
     /// names several releases the server answers 409 with the candidates
     /// instead of adding anything; we show the release picker and come back
     /// through here with the user's selection.
+    ///
+    /// A first post of a link shows "Reading the page…" beside the spinner:
+    /// the server reads the whole page before it can answer, and a long
+    /// best-of list runs to most of its fetch budget. The sheet can't tell a
+    /// roundup from an ordinary album share until that answer arrives, so the
+    /// caption says "page" — "Reading the list…" would be wrong for the
+    /// album. The re-post from the release picker adds no caption, and a
+    /// photo share keeps its own "2 of 5".
     private func submit(selectedCandidateIds: [String] = []) {
         guard let sharedContent else {
             // Add is disabled without content, so this shouldn't be reachable —
@@ -277,7 +295,12 @@ final class ShareViewController: UIViewController {
             }
         }
 
-        setPosting(true)
+        var progress: String?
+        if case .link = sharedContent, selectedCandidateIds.isEmpty {
+            progress = "Reading the page…"
+        }
+        setPosting(true, progress: progress)
+
         switch sharedContent {
         case .link(let url, let pageTitle):
             postLink(
@@ -306,8 +329,9 @@ final class ShareViewController: UIViewController {
     /// one the user submitted from shows the spinner and is locked against
     /// re-entry (including navigating between them mid-request).
     ///
-    /// `progress` is the "2 of 5" caption a multi-photo share shows beside the
-    /// spinner — a queue of uploads takes long enough that a bare spinner looks
+    /// `progress` is the caption beside the spinner: "Reading the page…"
+    /// while the server reads a shared link's page, or the "2 of 5" of a
+    /// multi-photo share — both take long enough that a bare spinner looks
     /// stuck.
     private func setPosting(_ posting: Bool, progress: String? = nil) {
         compose.setPosting(posting, progress: progress)
@@ -854,7 +878,11 @@ final class ShareViewController: UIViewController {
             return
         }
         request.httpBody = body
-        request.timeoutInterval = 20
+        // 30s rather than the server's own 20s page-fetch budget: reading a
+        // large roundup can use all of that before the answer even starts,
+        // and a client timeout at or below the budget would cut off a scrape
+        // that was about to succeed.
+        request.timeoutInterval = 30
 
         URLSession.shared.dataTask(with: request) { data, response, error in
             let result: PostResult
@@ -1065,17 +1093,30 @@ final class ShareViewController: UIViewController {
     /// "Added 3 releases" when a multi-release selection created several items,
     /// "Added to Jazz, Chill", or "Already saved" when the link was a duplicate
     /// (still worth confirming — a re-share still files it into lists and sets
-    /// the reminder). An unparseable body is still a 2xx, so fall back to "Added".
+    /// the reminder).
+    ///
+    /// A multi-release pick can do both at once, and then the toast says so:
+    /// "Added 27 releases, 3 already in your list". The picked rows the library
+    /// already held are skipped server-side, and a bare "Added 27 releases"
+    /// would leave the user wondering what became of the other three. When
+    /// nothing was created but several were skipped, the count is the answer:
+    /// "All 3 already in your list". A single skip keeps "Already saved".
+    /// An unparseable body is still a 2xx, so fall back to "Added".
     private nonisolated static func successMessage(from data: Data?) -> String {
         guard let data, let payload = try? JSONDecoder().decode(LinkResponse.self, from: data) else {
             return "Added"
         }
         let created = payload.itemsCreated ?? 0
-        let duplicate = created == 0 && (payload.itemsSkipped ?? 0) > 0
+        let skipped = payload.itemsSkipped ?? 0
         let base: String
-        if created > 1 {
+        if created > 0, skipped > 0 {
+            let added = created == 1 ? "Added 1 release" : "Added \(created) releases"
+            base = "\(added), \(skipped) already in your list"
+        } else if created > 1 {
             base = "Added \(created) releases"
-        } else if duplicate {
+        } else if skipped > 1 {
+            base = "All \(skipped) already in your list"
+        } else if skipped > 0 {
             base = "Already saved"
         } else {
             base = "Added"
@@ -1109,10 +1150,11 @@ final class ShareViewController: UIViewController {
 }
 
 /// The "Adding…" bar item shared by all three screens: a spinner, plus an
-/// optional caption ("2 of 5") for a multi-photo share, whose uploads take long
-/// enough that a bare spinner reads as stuck. Both are white because the
-/// navigation bar is the blue title-bar gradient — a default grey spinner all
-/// but disappears on it.
+/// optional caption beside it — "Reading the page…" while the server reads a
+/// shared link's page, or "2 of 5" for a multi-photo share. Both take long
+/// enough that a bare spinner reads as stuck. Spinner and caption are white
+/// because the navigation bar is the blue title-bar gradient — a default grey
+/// spinner all but disappears on it.
 private final class PostingIndicator: UIView {
     private let spinner = UIActivityIndicatorView(style: .medium)
     private let caption = UILabel()
@@ -2039,9 +2081,16 @@ private final class ListPickerViewController: UIViewController,
 /// releases — the native twin of the web app's LinkPickerModal.
 ///
 /// The server answered `409 ambiguous_link` instead of adding anything, so
-/// nothing is saved until the user picks. Every candidate row toggles a
-/// checkmark; a "Select all" row above them checks the lot (or clears it when
-/// everything is already checked). **Add** re-posts the link with the chosen
+/// nothing is saved until the user picks. Candidates are shown in the order
+/// the payload sends them — the article's own, so a best-of list reads 30 → 1
+/// — each as a compact `ReleaseCandidateCell`: cover, rank, title, artist.
+/// Every row toggles a checkmark. A "Select all" row above them checks every
+/// release not already in the library, or clears the lot when they're all
+/// checked; it's left out entirely when every release is already there.
+///
+/// A candidate the server marks `inLibrary` reads "In your list", starts
+/// unchecked and stays selectable — a hint, not a gate. The server skips those
+/// and the toast reports how many. **Add** re-posts the link with the chosen
 /// candidate ids and is disabled until at least one release is picked. Going
 /// back returns to the compose form / list picker with the note, lists, and
 /// reminder untouched — the next Add just asks the server again.
@@ -2053,6 +2102,34 @@ private final class ReleasePickerViewController: UITableViewController {
     private let candidates: [ShareViewController.AmbiguousLinkResponse.Candidate]
     // Selection order is preserved so the posted ids match the tap order.
     private var selectedIds: [String] = []
+
+    /// The candidates already in the library — the rows "Select all" leaves
+    /// alone. They stay selectable by hand; the server skips them.
+    private var premarkedIds: [String] {
+        candidates.filter { $0.inLibrary == true }.map(\.candidateId)
+    }
+
+    /// The candidates "Select all" checks: every release not already in the
+    /// library. Empty when the whole list is already saved, and then there's
+    /// nothing for that row to offer, so it isn't shown.
+    private var selectableIds: [String] {
+        candidates.filter { $0.inLibrary != true }.map(\.candidateId)
+    }
+
+    /// Whether every row "Select all" can check is checked — the point at
+    /// which its label turns to "Select none".
+    private var allSelectableSelected: Bool {
+        selectableIds.allSatisfy { selectedIds.contains($0) }
+    }
+
+    /// The longest edge of a row's cover thumbnail, in device pixels: the row's
+    /// image area at this screen's scale. Read here, on the main thread, and
+    /// handed to the loader — a download's completion handler must never go
+    /// asking a view for its traits.
+    private var artworkPixelSize: Int {
+        let scale = traitCollection.displayScale
+        return Int(ReleaseCandidateCell.artworkSide * (scale > 0 ? scale : 2))
+    }
 
     private lazy var addButton = OTBTheme.addBarButton(target: self, action: #selector(didTapAdd))
     private let postingIndicator = PostingIndicator()
@@ -2077,6 +2154,7 @@ private final class ReleasePickerViewController: UITableViewController {
         tableView.backgroundColor = OTBTheme.playlistBg
         tableView.separatorColor = OTBTheme.navyBorder
         tableView.tintColor = OTBTheme.accent // checkmark colour
+        tableView.register(ReleaseCandidateCell.self, forCellReuseIdentifier: "candidate")
 
         // The server's "pick one or more" prompt, as a chrome banner above the
         // playlist so the sudden extra screen explains itself.
@@ -2136,7 +2214,15 @@ private final class ReleasePickerViewController: UITableViewController {
     override func numberOfSections(in tableView: UITableView) -> Int { 2 }
 
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        section == 0 ? 1 : candidates.count
+        // No "Select all" row when every release is already in the library —
+        // there'd be nothing for it to select.
+        section == 0 ? (selectableIds.isEmpty ? 0 : 1) : candidates.count
+    }
+
+    /// Candidate rows are a fixed height — the cover plus its padding — so a
+    /// thirty-release list scrolls steadily. The "Select all" row sizes itself.
+    override func tableView(_ tableView: UITableView, heightForRowAt indexPath: IndexPath) -> CGFloat {
+        indexPath.section == 1 ? ReleaseCandidateCell.rowHeight : UITableView.automaticDimension
     }
 
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
@@ -2146,7 +2232,7 @@ private final class ReleasePickerViewController: UITableViewController {
             cell.backgroundColor = .clear
             cell.textLabel?.font = OTBTheme.ui(14)
             cell.textLabel?.textColor = OTBTheme.accent
-            cell.textLabel?.text = selectedIds.count == candidates.count ? "Select none" : "Select all"
+            cell.textLabel?.text = allSelectableSelected ? "Select none" : "Select all"
             cell.accessoryType = .none
             let highlight = UIView()
             highlight.backgroundColor = OTBTheme.playlistSelectedBg
@@ -2154,22 +2240,15 @@ private final class ReleasePickerViewController: UITableViewController {
             return cell
         }
 
-        let cell = tableView.dequeueReusableCell(withIdentifier: "candidate")
-            ?? UITableViewCell(style: .subtitle, reuseIdentifier: "candidate")
-
-        cell.backgroundColor = .clear
-        let highlight = UIView()
-        highlight.backgroundColor = OTBTheme.playlistSelectedBg
-        cell.selectedBackgroundView = highlight
-
         let candidate = candidates[indexPath.row]
-        cell.textLabel?.text = candidate.title
-        cell.textLabel?.font = OTBTheme.ui(14)
-        cell.textLabel?.textColor = OTBTheme.playlistText
-        cell.detailTextLabel?.text = candidate.artist
-        cell.detailTextLabel?.font = OTBTheme.ui(11)
-        cell.detailTextLabel?.textColor = OTBTheme.accent
-        cell.accessoryType = selectedIds.contains(candidate.candidateId) ? .checkmark : .none
+        let reused = tableView.dequeueReusableCell(withIdentifier: "candidate", for: indexPath)
+        let cell = reused as? ReleaseCandidateCell
+            ?? ReleaseCandidateCell(style: .default, reuseIdentifier: "candidate")
+        cell.configure(
+            candidate,
+            checked: selectedIds.contains(candidate.candidateId),
+            artworkPixels: artworkPixelSize
+        )
         return cell
     }
 
@@ -2187,11 +2266,14 @@ private final class ReleasePickerViewController: UITableViewController {
         tableView.deselectRow(at: indexPath, animated: true)
 
         if indexPath.section == 0 {
-            // Toggle between everything and nothing.
-            if selectedIds.count == candidates.count {
+            // Toggle between everything and nothing. "Everything" is every
+            // release not already in the library; a premarked row the user
+            // ticked by hand stays ticked.
+            if allSelectableSelected {
                 selectedIds = []
             } else {
-                selectedIds = candidates.map(\.candidateId)
+                let handPicked = selectedIds.filter { premarkedIds.contains($0) }
+                selectedIds = handPicked + selectableIds
             }
             tableView.reloadData()
             addButton.isEnabled = !selectedIds.isEmpty && !isPosting
@@ -2200,7 +2282,8 @@ private final class ReleasePickerViewController: UITableViewController {
 
         toggle(candidates[indexPath.row].candidateId)
         tableView.reloadRows(at: [indexPath], with: .none)
-        // The "Select all" label flips to "Select none" once everything's checked.
+        // The "Select all" label flips to "Select none" once every row it can
+        // check is checked.
         tableView.reloadSections(IndexSet(integer: 0), with: .none)
     }
 
@@ -2212,6 +2295,430 @@ private final class ReleasePickerViewController: UITableViewController {
             selectedIds.append(id)
         }
         addButton.isEnabled = !selectedIds.isEmpty && !isPosting
+    }
+}
+
+/// One release in the release picker, laid out like a Winamp playlist row: a
+/// square cover thumbnail in a sunken navy well, the entry's rank as the
+/// article prints it ("30."), and the title over the artist. A fixed height,
+/// so a thirty-entry best-of list still reads on a small phone.
+///
+/// Title and artist are shown verbatim — a glyph title stays a glyph. A cover
+/// the page didn't offer, or one that fails to load, leaves a dim note glyph
+/// in the well rather than an empty gap. Artwork arrives asynchronously, and a
+/// token bumped on every configure and reuse keeps a recycled cell from
+/// showing the cover of the row it held before.
+private final class ReleaseCandidateCell: UITableViewCell {
+    /// The thumbnail well's side, and the square image area inside its bevel.
+    fileprivate static let wellSide: CGFloat = 44
+    fileprivate static let artworkSide: CGFloat = 40
+    /// Height of a candidate row: the well with 8pt above and below it.
+    fileprivate static let rowHeight: CGFloat = wellSide + 16
+
+    /// The cover's sunken well, filled with the app's navy.
+    private let artworkWell = BeveledView(style: .field, fill: OTBTheme.navy)
+    private let artworkView = UIImageView()
+    /// Stands in for the cover whenever there isn't one to show.
+    private let noteGlyph = UILabel()
+    private let rankLabel = UILabel()
+    private let titleLabel = UILabel()
+    private let artistLabel = UILabel()
+    /// The "In your list" mark.
+    private let inLibraryBadge = InLibraryBadgeLabel()
+    /// Identifies the row the cell is showing right now. A cover only lands
+    /// here if the token it was requested with is still the current one.
+    private var loadToken = 0
+
+    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+        super.init(style: style, reuseIdentifier: reuseIdentifier)
+
+        backgroundColor = .clear
+        // Keep the pressed-row highlight in the Winamp blue rather than iOS grey.
+        let highlight = UIView()
+        highlight.backgroundColor = OTBTheme.playlistSelectedBg
+        selectedBackgroundView = highlight
+
+        // The cover fills the well inside its bevel, edge to edge. Hidden
+        // until an image arrives; the note glyph shows in its place.
+        artworkView.contentMode = .scaleAspectFill
+        artworkView.clipsToBounds = true
+        artworkView.isHidden = true
+        noteGlyph.text = "♪"
+        noteGlyph.font = OTBTheme.ui(18, bold: true)
+        noteGlyph.textColor = OTBTheme.chromeDark
+        noteGlyph.textAlignment = .center
+
+        // The rank reads as a playlist's track number: mono, and right-aligned
+        // so "9." and "30." end in the same column.
+        rankLabel.font = OTBTheme.mono(12)
+        rankLabel.textColor = OTBTheme.chromeDark
+        rankLabel.textAlignment = .right
+
+        titleLabel.font = OTBTheme.ui(14)
+        titleLabel.textColor = OTBTheme.playlistText
+        titleLabel.lineBreakMode = .byTruncatingTail
+
+        artistLabel.font = OTBTheme.ui(11)
+        artistLabel.textColor = OTBTheme.accent
+        artistLabel.lineBreakMode = .byTruncatingTail
+
+        // On a narrow phone the title gives way first, then the artist. The
+        // rank keeps a column (see `rankColumn`), and the badge keeps its
+        // size — it sets its own priorities.
+        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        artistLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        rankLabel.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+
+        let titleRow = UIStackView(arrangedSubviews: [rankLabel, titleLabel])
+        titleRow.axis = .horizontal
+        titleRow.spacing = 6
+        // Baselines, not centres: the rank's smaller type would otherwise sit
+        // a pixel low against the title.
+        titleRow.alignment = .firstBaseline
+
+        let artistRow = UIStackView(arrangedSubviews: [artistLabel, inLibraryBadge])
+        artistRow.axis = .horizontal
+        artistRow.spacing = 8
+        artistRow.alignment = .center
+
+        let textColumn = UIStackView(arrangedSubviews: [titleRow, artistRow])
+        textColumn.axis = .vertical
+        textColumn.spacing = 2
+
+        // Glyph first, cover above it: whichever is visible is what the well shows.
+        artworkWell.addSubview(noteGlyph)
+        artworkWell.addSubview(artworkView)
+        contentView.addSubview(artworkWell)
+        contentView.addSubview(textColumn)
+        let decorative: [UIView] = [
+            artworkWell, artworkView, noteGlyph, rankLabel, titleLabel, artistLabel, inLibraryBadge,
+        ]
+        for view in decorative + [titleRow, artistRow, textColumn] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+        }
+
+        let margins = contentView.layoutMarginsGuide
+        let bevel = artworkWell.bevelWidth
+        // "9." and "30." share a column. The minimum sits above the label's
+        // hugging but below required, because a hidden arranged subview is
+        // pinned to zero width at full priority and a required minimum here
+        // would fight it.
+        let rankColumn = rankLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 30)
+        rankColumn.priority = UILayoutPriority(800)
+        NSLayoutConstraint.activate([
+            artworkWell.leadingAnchor.constraint(equalTo: margins.leadingAnchor),
+            artworkWell.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+            artworkWell.widthAnchor.constraint(equalToConstant: Self.wellSide),
+            artworkWell.heightAnchor.constraint(equalToConstant: Self.wellSide),
+            artworkWell.topAnchor.constraint(greaterThanOrEqualTo: contentView.topAnchor, constant: 8),
+            artworkWell.bottomAnchor.constraint(lessThanOrEqualTo: contentView.bottomAnchor, constant: -8),
+
+            textColumn.leadingAnchor.constraint(equalTo: artworkWell.trailingAnchor, constant: 10),
+            textColumn.trailingAnchor.constraint(equalTo: margins.trailingAnchor),
+            textColumn.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+            textColumn.topAnchor.constraint(greaterThanOrEqualTo: contentView.topAnchor, constant: 8),
+
+            // The cover fills the well inside its bevel.
+            artworkView.topAnchor.constraint(equalTo: artworkWell.topAnchor, constant: bevel),
+            artworkView.bottomAnchor.constraint(equalTo: artworkWell.bottomAnchor, constant: -bevel),
+            artworkView.leadingAnchor.constraint(equalTo: artworkWell.leadingAnchor, constant: bevel),
+            artworkView.trailingAnchor.constraint(equalTo: artworkWell.trailingAnchor, constant: -bevel),
+            noteGlyph.centerXAnchor.constraint(equalTo: artworkWell.centerXAnchor),
+            noteGlyph.centerYAnchor.constraint(equalTo: artworkWell.centerYAnchor),
+
+            rankColumn,
+        ])
+
+        // VoiceOver reads the row as one element — see `configure`. On their
+        // own the cover, the glyph and the labels are decoration, and so is
+        // the cell's built-in label, which this row never uses.
+        isAccessibilityElement = true
+        for view in decorative {
+            view.isAccessibilityElement = false
+        }
+        textLabel?.isAccessibilityElement = false
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    /// Fills the row from a candidate. `artworkPixels` is the longest edge of
+    /// the row's thumbnail in device pixels, decided by the picker on the main
+    /// thread and passed down rather than read off a view later.
+    func configure(
+        _ candidate: ShareViewController.AmbiguousLinkResponse.Candidate,
+        checked: Bool,
+        artworkPixels: Int
+    ) {
+        accessoryType = checked ? .checkmark : .none
+
+        // The rank as the article prints it: "30." An unranked entry has no
+        // column, and the title moves up to the cover.
+        rankLabel.text = candidate.rank.map { "\($0)." }
+        rankLabel.isHidden = candidate.rank == nil
+
+        // Verbatim, whatever glyphs they use.
+        titleLabel.text = candidate.title
+        artistLabel.text = candidate.artist
+        artistLabel.isHidden = (candidate.artist ?? "").isEmpty
+
+        // Already in the library is a mark, not a gate: the row stays
+        // selectable, and the server skips it if picked.
+        let inLibrary = candidate.inLibrary == true
+        inLibraryBadge.isHidden = !inLibrary
+
+        // Rank, title, artist and the mark in one utterance, with "selected"
+        // once the row is checked.
+        var spoken: [String] = []
+        if let rank = candidate.rank { spoken.append("Number \(rank)") }
+        spoken.append(candidate.title)
+        if let artist = candidate.artist, !artist.isEmpty { spoken.append(artist) }
+        if inLibrary { spoken.append("In your list") }
+        accessibilityLabel = spoken.joined(separator: ", ")
+        accessibilityTraits = checked ? [.button, .selected] : [.button]
+
+        loadArtwork(from: candidate.artworkUrl, pixels: artworkPixels)
+    }
+
+    /// A reused cell is about to show another row: whatever cover it was
+    /// waiting on is no longer its business.
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        loadToken += 1
+        showPlaceholder()
+    }
+
+    /// Starts — or joins — the fetch for this row's cover. The token makes the
+    /// result land only in the cell as it's configured right now.
+    private func loadArtwork(from artworkUrl: String?, pixels: Int) {
+        loadToken += 1
+        let token = loadToken
+        showPlaceholder()
+
+        guard let artworkUrl, let url = URL(string: artworkUrl) else { return }
+        ArtworkLoader.shared.load(url: url, maxPixelSize: pixels) { [weak self] image in
+            // A reused or reconfigured cell is showing some other row by now.
+            guard let self, self.loadToken == token, let image else { return }
+            self.show(image)
+        }
+    }
+
+    private func showPlaceholder() {
+        artworkView.image = nil
+        artworkView.isHidden = true
+        noteGlyph.isHidden = false
+    }
+
+    private func show(_ image: UIImage) {
+        artworkView.image = image
+        artworkView.isHidden = false
+        noteGlyph.isHidden = true
+    }
+}
+
+/// The "In your list" mark on a release the library already holds: the web
+/// app's LED badge in miniature — bold LED-green type on navy, inside a navy
+/// hairline.
+///
+/// A label with its own padding rather than a label inside a plain container:
+/// with an intrinsic size it lays out in a stack view like any other label,
+/// and it never stretches — the artist line beside it gives way instead.
+private final class InLibraryBadgeLabel: UILabel {
+    private let insets = UIEdgeInsets(top: 1, left: 4, bottom: 1, right: 4)
+
+    init() {
+        super.init(frame: .zero)
+        text = "In your list"
+        font = OTBTheme.ui(10, bold: true)
+        textColor = OTBTheme.ledGreen
+        backgroundColor = OTBTheme.navy
+        layer.borderWidth = 1
+        layer.borderColor = OTBTheme.navyBorder.cgColor
+        // Hugging only. The compression resistance stays at its default on
+        // purpose: the stack view collapses a hidden arranged subview with a
+        // full-priority "zero width" constraint, which a required resistance
+        // would fight.
+        setContentHuggingPriority(.required, for: .horizontal)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    /// The text plus its padding, so the badge hugs its words.
+    override var intrinsicContentSize: CGSize {
+        let size = super.intrinsicContentSize
+        return CGSize(
+            width: size.width + insets.left + insets.right,
+            height: size.height + insets.top + insets.bottom
+        )
+    }
+
+    override func drawText(in rect: CGRect) {
+        super.drawText(in: rect.inset(by: insets))
+    }
+}
+
+/// Fetches and caches the cover thumbnails the release picker shows.
+///
+/// A share extension runs under a hard memory cap, so nothing here ever holds
+/// a decoded full-size cover. The downloaded bytes go straight to ImageIO with
+/// a maximum pixel size, which decodes only the thumbnail a row needs — a
+/// 1600px sleeve costs what a 120px one does — and only that thumbnail is
+/// kept, in a bounded `NSCache` that also gives way under memory pressure.
+///
+/// A URL several rows share is fetched once, and only a few covers download at
+/// a time so a thirty-entry list never buffers thirty files at once. A cover
+/// that fails leaves its row on the placeholder and affects no other. Pinned
+/// to the main actor: every method runs on the main queue, and the compiler
+/// now knows it too.
+@MainActor
+private final class ArtworkLoader {
+    /// One loader for the whole extension — a cache only pays off when every
+    /// row shares it.
+    static let shared = ArtworkLoader()
+
+    /// Downloads in flight at once. Each holds its file's bytes until ImageIO
+    /// has read them, so this is the cap on that memory.
+    private let maxConcurrentLoads = 4
+
+    /// Decoded thumbnails by cache key — tens of kilobytes each, and capped in
+    /// count, so the cache stays small however long the list.
+    private let cache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 100
+        return cache
+    }()
+
+    /// One download, and the rows waiting on it.
+    private final class Load {
+        let url: URL
+        let maxPixelSize: Int
+        var completions: [(UIImage?) -> Void]
+
+        init(url: URL, maxPixelSize: Int, completion: @escaping (UIImage?) -> Void) {
+            self.url = url
+            self.maxPixelSize = maxPixelSize
+            self.completions = [completion]
+        }
+    }
+
+    /// Loads by cache key: downloading now, or waiting for a free slot.
+    private var loads: [String: Load] = [:]
+    /// Keys waiting for a slot, oldest first.
+    private var backlog: [String] = []
+    private var active = 0
+    /// Covers that failed to load, so a dead link isn't asked for again each
+    /// time its row scrolls back into view.
+    private var failed: Set<String> = []
+
+    /// Hands `completion` a cover thumbnail: at once when it's cached, later
+    /// when it has to be fetched, and nil when the URL isn't one we'll fetch
+    /// or the download failed. Main queue only.
+    func load(url: URL, maxPixelSize: Int, completion: @escaping (UIImage?) -> Void) {
+        // The shared page names this URL, so treat it as untrusted: only a
+        // plain web address is fetched — never a file or data URL — and
+        // nothing of ours (no ingest key) travels with the request.
+        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
+            completion(nil)
+            return
+        }
+
+        let key = cacheKey(url: url, maxPixelSize: maxPixelSize)
+        if let image = cache.object(forKey: key as NSString) {
+            completion(image)
+            return
+        }
+        if failed.contains(key) {
+            completion(nil)
+            return
+        }
+        if let existing = loads[key] {
+            // Already on its way for another row: this one just waits with it.
+            existing.completions.append(completion)
+            return
+        }
+
+        loads[key] = Load(url: url, maxPixelSize: maxPixelSize, completion: completion)
+        backlog.append(key)
+        startNextLoads()
+    }
+
+    /// Starts downloads until `maxConcurrentLoads` are in flight.
+    private func startNextLoads() {
+        while active < maxConcurrentLoads, let key = backlog.first {
+            backlog.removeFirst()
+            guard let load = loads[key] else { continue }
+            active += 1
+
+            // Plain values, not the `Load`, cross into the download's queue.
+            let url = load.url
+            let maxPixelSize = load.maxPixelSize
+            var request = URLRequest(url: url)
+            request.timeoutInterval = 15
+            URLSession.shared.dataTask(with: request) { data, _, _ in
+                // Decoded here, on the download's queue, straight from the
+                // bytes: a full-size cover is never decoded.
+                let image = data.flatMap { Self.thumbnail(from: $0, maxPixelSize: maxPixelSize) }
+                DispatchQueue.main.async { [weak self] in
+                    self?.finish(key: key, image: image)
+                }
+            }.resume()
+        }
+    }
+
+    /// A download's result, on the main queue: cache it, tell every row that
+    /// was waiting, and let the next download start.
+    private func finish(key: String, image: UIImage?) {
+        guard let load = loads.removeValue(forKey: key) else { return }
+        active -= 1
+        if let image {
+            cache.setObject(image, forKey: key as NSString, cost: Self.cost(of: image))
+        } else {
+            failed.insert(key)
+        }
+        for completion in load.completions {
+            completion(image)
+        }
+        startNextLoads()
+    }
+
+    /// The cache key carries the pixel size too: a thumbnail decoded for one
+    /// screen scale must not be reused at another.
+    private func cacheKey(url: URL, maxPixelSize: Int) -> String {
+        "\(maxPixelSize)|\(url.absoluteString)"
+    }
+
+    /// Decodes cover bytes into a thumbnail whose longest edge is
+    /// `maxPixelSize`. ImageIO is asked for that size up front, so it reads
+    /// only the pixels the thumbnail needs instead of decoding the whole image
+    /// and shrinking it afterwards. Runs on the download's queue, off the main
+    /// actor — `nonisolated` like the other statics the download path calls.
+    private nonisolated static func thumbnail(from data: Data, maxPixelSize: Int) -> UIImage? {
+        guard let source = CGImageSourceCreateWithData(
+            data as CFData,
+            [kCGImageSourceShouldCache: false] as CFDictionary
+        ) else { return nil }
+
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true, // the image itself, not an embedded preview
+            kCGImageSourceCreateThumbnailWithTransform: true, // honour the file's orientation
+            kCGImageSourceShouldCacheImmediately: true, // decode now, off the main thread
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+        ]
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+            return nil
+        }
+        return UIImage(cgImage: image)
+    }
+
+    /// A thumbnail's memory footprint, for the cache's cost accounting.
+    private static func cost(of image: UIImage) -> Int {
+        guard let cgImage = image.cgImage else { return 1 }
+        return cgImage.bytesPerRow * cgImage.height
     }
 }
 
