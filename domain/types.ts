@@ -1,4 +1,7 @@
 // Listen/purchase status types
+import type { NoteEntry, NoteEntryKind, NoteEntrySource, NoteEntryDraft } from "./note-entries";
+
+export type { NoteEntry, NoteEntryKind, NoteEntrySource, NoteEntryDraft };
 export type ListenStatus = "to-listen" | "listened";
 export type PurchaseIntent = "no" | "maybe" | "want" | "owned";
 export type ItemType = "album" | "ep" | "single" | "track" | "mix" | "compilation";
@@ -165,6 +168,12 @@ export interface MusicItemFull extends MusicItem {
   primary_link_metadata: string | null;
   stacks: Array<{ id: number; name: string }>;
   links: MusicItemLink[];
+  /**
+   * The item's notes as ordered entries — the structured form `notes` is the
+   * composed string of. See `domain/note-entries.ts`. Hydrated with the links
+   * and stacks on the full-item read; list views keep only the composed string.
+   */
+  noteEntries: NoteEntry[];
 }
 
 /**
@@ -247,6 +256,14 @@ export interface UpdateMusicItemInput {
   priceCents?: number | null;
   currency?: string;
   notes?: string | null;
+  /**
+   * The item's notes as ordered entries, replacing the current set wholesale.
+   * Takes precedence over `notes`; the composed `notes` string is recomputed
+   * from these. Position and `addedAt` are assigned by the server, so a client
+   * sending the entries it read back is fine — only `kind`, `text` and `source`
+   * are kept.
+   */
+  noteEntries?: NoteEntryDraft[] | null;
   /** Out of 100 (two decimals), null = unrated — see domain/rating.ts. */
   rating?: number | null;
   artworkUrl?: string | null;
