@@ -77,17 +77,22 @@ export function pageSourceFor(url: string, pageTitle?: string): NoteEntrySource 
 /**
  * Render one entry as the prose it contributes to the composed string. An
  * enriched entry re-attaches its provenance ("— From X (url)") so the legacy
- * string reads as before; a bare provenance entry renders "From X (url)" from
- * its source.
+ * string reads as before; a bare provenance entry (extracted, with a source and
+ * no text) renders "From X (url)" from its source. A user entry's own words
+ * always win — its text is returned as-is even if it somehow carries a source.
  */
 export function renderNoteEntry(entry: NoteEntry | NoteEntryDraft): string {
-  if (!entry.source) return entry.text;
-  const name = entry.source.displayName;
-  const url = entry.source.url;
-  if (entry.kind === "enriched") {
-    return `${entry.text} — From ${name} (${url})`;
+  if (entry.source) {
+    const name = entry.source.displayName;
+    const url = entry.source.url;
+    if (entry.kind === "enriched") {
+      return `${entry.text} — From ${name} (${url})`;
+    }
+    if (entry.kind === "extracted") {
+      return name ? `From ${name} (${url})` : `From ${url}`;
+    }
   }
-  return name ? `From ${name} (${url})` : `From ${url}`;
+  return entry.text;
 }
 
 /**

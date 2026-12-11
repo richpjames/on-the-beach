@@ -316,8 +316,15 @@
   // ordered list of entries — one per voice — each edited and removed on its
   // own; the composed string (`currentNotes`) is derived from them.
   // svelte-ignore state_referenced_locally
-  let noteEntries = $state<NoteEntry[]>(item.noteEntries ?? []);
+  let noteEntries = $state<NoteEntry[]>(copyNoteEntries(item.noteEntries ?? []));
   let notesState = $state<"idle" | "editing" | "saving">("idle");
+
+  // The textareas bind straight to entry.text, so the local list must be a
+  // deep copy — otherwise editing would mutate `item.noteEntries` in place and
+  // "cancel" would have nothing to restore.
+  function copyNoteEntries(entries: NoteEntry[]): NoteEntry[] {
+    return entries.map((e) => ({ ...e, source: e.source ? { ...e.source } : null }));
+  }
 
   const currentNotes = $derived(joinNoteEntries(noteEntries));
 
@@ -326,7 +333,7 @@
   }
 
   function cancelEditNotes(): void {
-    noteEntries = [...(item.noteEntries ?? [])];
+    noteEntries = copyNoteEntries(item.noteEntries ?? []);
     notesState = "idle";
   }
 
@@ -354,8 +361,10 @@
       notesState = "editing";
       return;
     }
-    const json = await res.json();
-    noteEntries = [...(json.item.noteEntries ?? [])];
+    // Refresh the item so the next edit (and cancel) restores from the saved
+    // entries, not the values captured at open.
+    await invalidateAll();
+    noteEntries = copyNoteEntries(item.noteEntries ?? []);
     notesState = "idle";
   }
 
@@ -393,7 +402,7 @@
       // save writes the values captured at open back over it. The resolution
       // line layers local state over the row, and the server re-stamps the
       // verdict on a hand-corrected match, so it takes the fresh row's too.
-      noteEntries = [...(item.noteEntries ?? [])];
+      noteEntries = copyNoteEntries(item.noteEntries ?? []);
       resolved = {
         resolution_status: item.resolution_status,
         musicbrainz_release_id: item.musicbrainz_release_id,

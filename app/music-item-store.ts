@@ -355,39 +355,44 @@ export async function createMusicItemDirect(
     ? [{ kind: "user", text: userNote, source: null }]
     : [];
 
-  const [inserted] = await db
-    .insert(musicItems)
-    .values({
-      title: capitalize(title),
-      normalizedTitle: normalize(title),
-      itemType: overrides.itemType ?? "album",
-      artistId,
-      listenStatus: overrides.listenStatus ?? "to-listen",
-      purchaseIntent: overrides.purchaseIntent ?? "no",
-      notes: joinNoteEntries(noteEntries),
-      artworkUrl: overrides.artworkUrl ?? null,
-      label: overrides.label ?? null,
-      year: overrides.year ?? null,
-      country: overrides.country ?? null,
-      genre: overrides.genre ?? null,
-      catalogueNumber: overrides.catalogueNumber ?? null,
-      musicbrainzReleaseId: overrides.musicbrainzReleaseId ?? null,
-      musicbrainzReleaseGroupId: overrides.musicbrainzReleaseGroupId ?? null,
-      musicbrainzArtistId: overrides.musicbrainzArtistId ?? null,
-      discogsReleaseId: overrides.discogsReleaseId ?? null,
-      discogsMasterId: overrides.discogsMasterId ?? null,
-      resolutionStatus: overrides.resolutionStatus ?? null,
-      // The resolution that produced the ids above, if any — distinguishes
-      // "resolved today" from ids that predate the resolver.
-      resolutionAttemptedAt:
-        overrides.musicbrainzReleaseId || overrides.discogsReleaseId ? new Date() : null,
-      // Set by the route that handled the entry; the column's default covers
-      // callers (and legacy paths) that don't stamp one.
-      origin: overrides.origin ?? "unknown",
-    })
-    .returning({ id: musicItems.id });
+  // The item row (carrying the composed `notes`) and its entries are written in
+  // one transaction, so the string never outruns its backing entries.
+  const inserted = await db.transaction(async (tx) => {
+    const [row] = await tx
+      .insert(musicItems)
+      .values({
+        title: capitalize(title),
+        normalizedTitle: normalize(title),
+        itemType: overrides.itemType ?? "album",
+        artistId,
+        listenStatus: overrides.listenStatus ?? "to-listen",
+        purchaseIntent: overrides.purchaseIntent ?? "no",
+        notes: joinNoteEntries(noteEntries),
+        artworkUrl: overrides.artworkUrl ?? null,
+        label: overrides.label ?? null,
+        year: overrides.year ?? null,
+        country: overrides.country ?? null,
+        genre: overrides.genre ?? null,
+        catalogueNumber: overrides.catalogueNumber ?? null,
+        musicbrainzReleaseId: overrides.musicbrainzReleaseId ?? null,
+        musicbrainzReleaseGroupId: overrides.musicbrainzReleaseGroupId ?? null,
+        musicbrainzArtistId: overrides.musicbrainzArtistId ?? null,
+        discogsReleaseId: overrides.discogsReleaseId ?? null,
+        discogsMasterId: overrides.discogsMasterId ?? null,
+        resolutionStatus: overrides.resolutionStatus ?? null,
+        // The resolution that produced the ids above, if any — distinguishes
+        // "resolved today" from ids that predate the resolver.
+        resolutionAttemptedAt:
+          overrides.musicbrainzReleaseId || overrides.discogsReleaseId ? new Date() : null,
+        // Set by the route that handled the entry; the column's default covers
+        // callers (and legacy paths) that don't stamp one.
+        origin: overrides.origin ?? "unknown",
+      })
+      .returning({ id: musicItems.id });
 
-  await insertNoteEntries(inserted.id, noteEntries);
+    await insertNoteEntries(row.id, noteEntries, tx);
+    return row;
+  });
 
   const item = await fetchFullItem(inserted.id);
   if (!item) {
