@@ -4,6 +4,7 @@ import { musicItems, musicLinks, sources, artists } from "../adapters/db/schema"
 import { parseUrl } from "../adapters/registry";
 import type { ServiceSearchResult } from "../ports/service-search";
 import { searchAppleMusic } from "../adapters/apple-music/index";
+import { enqueueEnrichment } from "./enrichment-queue";
 
 export interface ItemInfoForLookup {
   title: string;
@@ -194,7 +195,7 @@ export function scheduleAppleMusicBackfill(
   itemId: number,
   deps: AppleMusicBackfillDeps = defaultAppleMusicBackfillDeps,
 ): void {
-  void backfillAppleMusicLink(itemId, deps).catch((err) => {
+  void enqueueEnrichment(() => backfillAppleMusicLink(itemId, deps)).catch((err) => {
     console.error("[apple-music] background backfill failed for item", itemId, err);
   });
 }

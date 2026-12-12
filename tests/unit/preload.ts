@@ -45,3 +45,15 @@ if (process.env.OTB_DISCOGS_MIN_REQUEST_GAP_MS === undefined) {
 if (process.env.OTB_PROVIDER_RETRY_BACKOFF_MS === undefined) {
   process.env.OTB_PROVIDER_RETRY_BACKOFF_MS = "0,0,0";
 }
+
+// The background-enrichment queue spaces dispatches with a gap plus jitter.
+// Tests that fire a dispatcher (e.g. scheduleAppleMusicBackfill, which has no
+// OTB_DISABLE_EXTERNAL_LOOKUPS guard) would otherwise leave a pending timer
+// behind for the next test file in the same process. Collapse both to zero so
+// the queue drains through microtasks only.
+if (process.env.OTB_ENRICHMENT_QUEUE_MIN_GAP_MS === undefined) {
+  process.env.OTB_ENRICHMENT_QUEUE_MIN_GAP_MS = "0";
+}
+if (process.env.OTB_ENRICHMENT_QUEUE_MAX_JITTER_MS === undefined) {
+  process.env.OTB_ENRICHMENT_QUEUE_MAX_JITTER_MS = "0";
+}

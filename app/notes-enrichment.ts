@@ -17,6 +17,7 @@ import {
 } from "../domain/link-sources";
 import { enrichedNoteDraft } from "../domain/note-entries";
 import { appendNoteEntry } from "./note-entry-store";
+import { enqueueEnrichment } from "./enrichment-queue";
 import type { NoteEntryDraft } from "../domain/types";
 
 // ---------------------------------------------------------------------------
@@ -334,14 +335,27 @@ export async function enrichNotesForItem(
  * No-ops under `OTB_DISABLE_EXTERNAL_LOOKUPS` (tests); the remaining skip
  * rules are enforced by the core enrichment.
  *
- * Routed through the on-view lookup so both triggers share one in-flight
- * ask: adding a release and opening it right away is a single enrichment,
- * and the page sees the eager run's result instead of a stale "no change".
+ * Registered in the on-view lookup's `inFlight` map synchronously so both
+ * triggers share one in-flight ask — adding a release and opening it right
+ * away is a single enrichment, and the page sees the eager run's result
+ * instead of a stale "no change" — while the work itself is deferred through
+ * the paced queue so a roundup burst doesn't fire every notes fetch at once.
  */
 export function enrichNotesInBackground(itemId: number): void {
   if (process.env.OTB_DISABLE_EXTERNAL_LOOKUPS) return;
 
-  void lookupNotesForItem(itemId).catch((err) => {
+  // The ask is registered in `inFlight` synchronously so a page opened right
+  // after adding shares it (see `lookupNotesForItem`), but the work itself is
+  // deferred through the paced queue — the eager enrichment spaces out with the
+  // rest of a roundup burst rather than landing at once.
+  const existing = inFlight.get(itemId);
+  if (existing) return;
+
+  const pending = enqueueEnrichment(() => enrichNotesForView(itemId)).finally(() => {
+    inFlight.delete(itemId);
+  });
+  inFlight.set(itemId, pending);
+  void pending.catch((err) => {
     console.error("[notes-enrichment] eager enrichment failed for item", itemId, err);
   });
 }

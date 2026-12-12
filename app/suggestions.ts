@@ -8,6 +8,7 @@ import {
   yearDistance,
 } from "../adapters/musicbrainz/index";
 import { getReleaseLengthPreference } from "./settings";
+import { enqueueEnrichment } from "./enrichment-queue";
 import { normalize } from "../domain/text";
 
 // ---------------------------------------------------------------------------
@@ -265,7 +266,7 @@ async function fetchAndStoreSuggestionLocked(
 export function fetchSuggestionInBackground(item: ItemSummary): void {
   if (process.env.OTB_DISABLE_EXTERNAL_LOOKUPS) return;
 
-  void fetchAndStoreSuggestion(item).catch((err) => {
+  void enqueueEnrichment(() => fetchAndStoreSuggestion(item)).catch((err) => {
     console.error("[suggestions] background prefetch failed for item", item.id, err);
   });
 }

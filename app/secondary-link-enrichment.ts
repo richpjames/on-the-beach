@@ -16,6 +16,7 @@ import {
 import { scrapeBandcamp } from "../adapters/bandcamp/index";
 import { appleMusicAlbumUrl, isPlayableAppleMusicUrl } from "../domain/apple-music";
 import { getLookupService, type LookupService } from "./settings";
+import { enqueueEnrichment } from "./enrichment-queue";
 
 // ---------------------------------------------------------------------------
 // Shared secondary-link lookup
@@ -667,7 +668,7 @@ export async function enrichSecondaryLink(
 export function enrichSecondaryLinkInBackground(itemId: number): void {
   if (process.env.OTB_DISABLE_EXTERNAL_LOOKUPS) return;
 
-  void enrichSecondaryLink(itemId).catch((err) => {
+  void enqueueEnrichment(() => enrichSecondaryLink(itemId)).catch((err) => {
     console.error("[secondary-link] eager enrichment failed for item", itemId, err);
   });
 }
