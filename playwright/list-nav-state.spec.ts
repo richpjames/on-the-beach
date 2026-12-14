@@ -111,6 +111,27 @@ test.describe("List view state in the URL", () => {
     await expect(page).toHaveURL(/\/\?filter=to-listen$/);
   });
 
+  test("a search reaches the URL once the list shows its results", async ({ page, request }) => {
+    await seedRelease(request, "Harbour Lights", "Search Artist");
+    await seedRelease(request, "Distant Machinery", "Other Artist");
+
+    // Seeded releases are queued, which only the "All" view shows.
+    await page.goto("/?filter=all");
+    await expect(page.locator(".music-card")).toHaveCount(2);
+
+    await page.locator("#url-input").fill("harbour");
+
+    // The address bar is written after the results are in, not as the request
+    // goes out, so this is what says that write still happens.
+    await expect(page.locator(".music-card")).toHaveCount(1);
+    await expect(page).toHaveURL(/\/\?filter=all&q=harbour$/);
+
+    await page.locator("#url-input").fill("");
+
+    await expect(page.locator(".music-card")).toHaveCount(2);
+    await expect(page).toHaveURL(/\/\?filter=all$/);
+  });
+
   test("the home list defaults to the listened view", async ({ page, request }) => {
     await seedRelease(request, "Queued Release", "Queued Artist");
 

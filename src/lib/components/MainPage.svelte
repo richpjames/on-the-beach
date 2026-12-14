@@ -144,8 +144,16 @@
   });
 
   /**
-   * How long the search query must stay quiet before the list refetches and
-   * the address bar catches up.
+   * How long the search query must stay quiet before the list refetches. The
+   * address bar follows once the results are in — see `writeAddressBarAfterResults`.
+   *
+   * A debounce only batches a word when it outlasts the typist's own gaps, so
+   * shortening this trades waiting against traffic rather than buying anything
+   * outright: at 120 ms, seven keys 140 ms apart cost seven requests and about
+   * a megabyte of JSON on a 2,000-release library — one request per keystroke,
+   * not a batched word. The list does keep up as the user types, which is the
+   * effect worth chasing; filtering the loaded list on the client would get it
+   * without the traffic.
    */
   const SEARCH_SETTLE_MS = 250;
 
@@ -218,7 +226,8 @@
   // client-side filter) immediately, but the two expensive reactions — the
   // list fetch and the address-bar replace — wait for the query to settle:
   // typing "radiohead" costs one request and one navigation, not one per
-  // keystroke.
+  // keystroke. The navigation then waits for the results, so it never holds
+  // them up — see `writeAddressBarAfterResults`.
   $effect(() => {
     const query = ctx.searchQuery;
     if (query === settledSearch) return;
@@ -226,13 +235,42 @@
       // Re-read at fire time: the query may have moved on, or another refresh
       // path may already have fetched with this one.
       if (ctx.searchQuery === settledSearch) return;
-      void refreshList();
-      if (listHref !== null && listHref !== syncedHref) {
-        navigateTo(listHref, { replace: true });
-      }
+      // `finally`, not `then`: a failed fetch must still leave the address bar
+      // describing the view the input shows.
+      void refreshList().finally(() => writeAddressBarAfterResults(query));
     }, SEARCH_SETTLE_MS);
     return () => clearTimeout(timer);
   });
+
+  /**
+   * Bring the address bar up to date for `query` once its results are on
+   * screen.
+   *
+   * The replace is a client-side navigation, and one costs the main thread in
+   * proportion to the size of the list — about 40 ms at 270 cards, 170 ms at
+   * 1,300. Sent as the request went out, it held the response up for all of
+   * that: the list could not update until the navigation finished. So it runs
+   * after the frame that paints the results. Called straight after the fetch
+   * it lands before that frame instead, and puts part of its cost back in
+   * front of the results.
+   */
+  function writeAddressBarAfterResults(query: string): void {
+    // A newer query took over while this one was in flight: its own settle
+    // writes the address bar.
+    if (ctx.searchQuery !== query) return;
+    // A frame callback runs before its frame is painted; a timer set from
+    // inside one runs after.
+    requestAnimationFrame(() => {
+      setTimeout(() => {
+        if (ctx.searchQuery !== query) return;
+        // Read afresh: the view may have moved on since the request went out.
+        const href = listHref;
+        if (href !== null && href !== syncedHref) {
+          navigateTo(href, { replace: true });
+        }
+      }, 0);
+    });
+  }
 
   // ── Stack selection & URL sync ─────────────────────────────────────────────
   //
@@ -300,8 +338,8 @@
 
   // Machine → URL: keep the address bar describing the current view. Filter,
   // search and sort changes replace the history entry so back doesn't have to
-  // step through every keystroke. A query still settling writes the address
-  // bar from the settle timer; everything else replaces it right away.
+  // step through every keystroke. A search writes the address bar from its own
+  // settle, once its results are in; everything else replaces it right away.
   $effect(() => {
     const href = listHref;
     if (href === null || href === syncedHref) return;
