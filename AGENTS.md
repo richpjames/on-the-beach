@@ -11,6 +11,12 @@ This project uses Bun, not node.
 
 - When making visual changes always consider how they will look on smaller screens (mobiles/tablets etc).
 
+## Inspecting the production DB
+Read-only access over SSH via `bun run db:prod` (setup: README, "Querying Production From Local"):
+- `bun run db:prod -- --schema` — start here: tables, row counts, DDL, the distinct values of status columns, and storage quirks (unix-second timestamps, 0/1 booleans, rating out of 100).
+- `bun run db:prod -- "<sql>"` — one read-only query, JSON rows on stdout. The item table is `music_items`, not `items`.
+- `bun run db:prod -- --pull` — for a session of many queries: copies a consistent snapshot locally and prints its path; query the copy with `sqlite3` or `bun:sqlite` instead of one SSH round-trip per query.
+
 ## Working preferences
 
 ### "Open a PR" means the full loop
