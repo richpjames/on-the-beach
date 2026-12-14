@@ -163,12 +163,18 @@ The app ships as a single Docker container (Dockerfile builds the SvelteKit app 
 **Usage:**
 
 ```bash
+bun run db:prod -- --schema                            # tables, row counts, DDL, status values
 bun run db:prod -- "SELECT name FROM sqlite_master WHERE type='table'"
-bun run db:prod -- "SELECT id, title FROM items ORDER BY created_at DESC LIMIT 10"
+bun run db:prod -- "SELECT id, title FROM music_items ORDER BY created_at DESC LIMIT 10"
+bun run db:prod -- --pull                              # local snapshot for repeated queries
 bun run db:prod -- --help
 ```
 
-Output is JSON on stdout. Errors and truncation warnings are single-line JSON on stderr. Output is capped at 1 MB to avoid swamping agent context windows — use `LIMIT` and refined `WHERE` clauses.
+`--schema` is the best starting point for exploration: it returns every table's DDL and row count, the indexes, the distinct values of status-like columns (`listen_status`, `origin`, alert statuses…), and a list of storage quirks. Notably: timestamps are integer **unix seconds** (`datetime(created_at, 'unixepoch')`), booleans are 0/1, `rating` is out of 100, and some columns hold JSON as text.
+
+`--pull` takes a WAL-consistent snapshot (sqlite3 `.backup`), streams it to a local temp file and prints its path. Query that copy directly with `sqlite3` or `bun:sqlite` — no SSH round-trip per query, and prod is untouched. Delete the file when done.
+
+Output is JSON on stdout. Errors and truncation warnings are single-line JSON on stderr. Query output is capped at 1 MB to avoid swamping agent context windows — truncation cuts at a row boundary (stdout stays valid JSON) and the warning reports returned/total rows. Use `LIMIT` and refined `WHERE` clauses.
 
 ## Repo Documentation
 

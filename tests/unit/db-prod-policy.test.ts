@@ -8,7 +8,7 @@ import { isQueryAllowed } from "../../scripts/db-prod";
 
 describe("isQueryAllowed - permitted shapes", () => {
   test("allows a basic SELECT", () => {
-    expect(isQueryAllowed("SELECT * FROM items LIMIT 5")).toEqual({ ok: true });
+    expect(isQueryAllowed("SELECT * FROM music_items LIMIT 5")).toEqual({ ok: true });
   });
 
   test("allows lowercase select", () => {
@@ -32,29 +32,29 @@ describe("isQueryAllowed - permitted shapes", () => {
   });
 
   test("allows PRAGMA introspection", () => {
-    expect(isQueryAllowed("PRAGMA table_info('items')")).toEqual({ ok: true });
+    expect(isQueryAllowed("PRAGMA table_info('music_items')")).toEqual({ ok: true });
   });
 });
 
 describe("isQueryAllowed - rejected shapes", () => {
   test("rejects INSERT", () => {
-    const r = isQueryAllowed("INSERT INTO items (id) VALUES (1)");
+    const r = isQueryAllowed("INSERT INTO music_items (id) VALUES (1)");
     expect(r.ok).toBe(false);
     if (!r.ok) expect(r.reason).toMatch(/insert/i);
   });
 
   test("rejects UPDATE", () => {
-    const r = isQueryAllowed("UPDATE items SET title = 'x'");
+    const r = isQueryAllowed("UPDATE music_items SET title = 'x'");
     expect(r.ok).toBe(false);
   });
 
   test("rejects DELETE", () => {
-    const r = isQueryAllowed("DELETE FROM items");
+    const r = isQueryAllowed("DELETE FROM music_items");
     expect(r.ok).toBe(false);
   });
 
   test("rejects DROP", () => {
-    const r = isQueryAllowed("DROP TABLE items");
+    const r = isQueryAllowed("DROP TABLE music_items");
     expect(r.ok).toBe(false);
   });
 
@@ -64,7 +64,7 @@ describe("isQueryAllowed - rejected shapes", () => {
   });
 
   test("rejects multi-statement injection", () => {
-    const r = isQueryAllowed("SELECT 1; DROP TABLE items");
+    const r = isQueryAllowed("SELECT 1; DROP TABLE music_items");
     expect(r.ok).toBe(false);
     if (!r.ok) expect(r.reason).toMatch(/multi|;|statement/i);
   });
