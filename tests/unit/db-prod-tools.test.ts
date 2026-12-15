@@ -53,6 +53,18 @@ describe("truncateRows", () => {
     expect(r.warning?.hint).toMatch(/byte boundary/i);
   });
 
+  test("cuts the fallback on a UTF-8 boundary, not UTF-16 units", () => {
+    const multibyte = "é".repeat(200); // 2 bytes each, 1 UTF-16 unit each
+    const r = truncateRows(multibyte, 100);
+    expect(Buffer.byteLength(r.text, "utf8")).toBeLessThanOrEqual(100);
+  });
+
+  test("a partial 3-byte sequence cannot push the fallback over the cap", () => {
+    const cjk = "中".repeat(200); // 3 bytes each; 100 bytes splits one
+    const r = truncateRows(cjk, 100);
+    expect(Buffer.byteLength(r.text, "utf8")).toBeLessThanOrEqual(100);
+  });
+
   test("falls back for JSON that is not an array", () => {
     const r = truncateRows(JSON.stringify({ a: "x".repeat(200) }), 50);
     expect(r.warning?.returnedRows).toBeNull();
@@ -109,6 +121,16 @@ describe("buildSchemaStatsQuery", () => {
       { name: "od'd", ddl: 'CREATE TABLE "od\'d" ("id" integer)' },
     ]);
     expect(sql).toContain("'od''d'");
+  });
+
+  test("caps each distinct arm so one chatty column cannot swamp the output", () => {
+    const sql = buildSchemaStatsQuery(tables);
+    const arms = [
+      ...sql.matchAll(/FROM \(SELECT "[^"]+" AS value FROM "[^"]+" GROUP BY "[^"]+" LIMIT 20\)/g),
+    ];
+    expect(arms.length).toBeGreaterThan(0);
+    // one arm per matched status column
+    expect(arms.length).toBe((sql.match(/SELECT 'distinct'/g) ?? []).length);
   });
 
   test("empty database yields a harmless zero-row query", () => {

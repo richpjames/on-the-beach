@@ -25,10 +25,12 @@
  *      context (truncation cuts at a row boundary so stdout stays valid JSON)
  *
  * --pull takes a WAL-consistent snapshot with sqlite3's `.backup` (never a raw
- * file copy, which could tear across the WAL), streams it to a local temp file
- * and deletes the remote copy. Query the local file freely — prod is untouched.
+ * file copy, which could tear across the WAL), streams it to a local 0600 temp
+ * file, and a remote EXIT trap deletes the snapshot copy even if the
+ * connection dies mid-stream. Query the local file freely — prod is untouched.
  */
 
+import { closeSync, openSync } from "node:fs";
 import { unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -92,6 +94,16 @@ export interface TruncationWarning {
 }
 
 /**
+ * UTF-8-safe slice: cut to at most maxBytes. A trailing partial sequence
+ * decodes to U+FFFD, which is itself 3 bytes, so re-check after decoding.
+ */
+function byteCut(jsonText: string, maxBytes: number): string {
+  let out = Buffer.from(jsonText, "utf8").subarray(0, maxBytes).toString("utf8");
+  while (Buffer.byteLength(out, "utf8") > maxBytes) out = out.slice(0, -1);
+  return out;
+}
+
+/**
  * Cut an over-cap sqlite3 -json result at a row boundary so stdout stays
  * valid JSON. Binary-searches the largest row prefix that fits under maxBytes.
  * If even one row is too big, returns "[]" and says so in the warning.
@@ -109,9 +121,10 @@ export function truncateRows(
     if (!Array.isArray(parsed)) throw new Error("not an array");
     rows = parsed;
   } catch {
-    // Not a JSON array (shouldn't happen with -json); fall back to a raw cut.
+    // Not a JSON array (shouldn't happen with -json); fall back to a raw cut,
+    // on a UTF-8 byte boundary — string slicing counts UTF-16 units.
     return {
-      text: jsonText.slice(0, maxBytes),
+      text: byteCut(jsonText, maxBytes),
       warning: {
         warning: "truncated",
         limit,
@@ -179,13 +192,19 @@ export const SCHEMA_NOTES = [
   "JSON is stored as text: music_item_order.item_ids, artist_releases.secondary_types, music_links.metadata.",
   "The item table is music_items (not items); join artists via music_items.artist_id.",
   "Queries are read-only: SELECT / WITH / EXPLAIN / PRAGMA only.",
+  "distinctValues is capped at 20 values per column; treat 20 as 'high cardinality, not exhaustive'.",
 ];
+
+/** Distinct values enumerated per status column in --schema; beyond this the set is truncated. */
+const DISTINCT_LIMIT = 20;
 
 /**
  * One UNION ALL statement returning per-table row counts plus the distinct
  * values of every STATUS_COLUMNS entry whose table and column actually exist
  * (checked against the live DDL, so schema drift degrades to omission, not an
- * error). Rows are { kind: 'count' | 'distinct', name, value }.
+ * error). Each distinct arm is capped at DISTINCT_LIMIT rows so an unexpected
+ * high-cardinality column can't swamp the output cap.
+ * Rows are { kind: 'count' | 'distinct', name, value }.
  */
 export function buildSchemaStatsQuery(tables: Array<{ name: string; ddl: string }>): string {
   const sqlLiteral = (s: string): string => s.replace(/'/g, "''");
@@ -203,8 +222,10 @@ export function buildSchemaStatsQuery(tables: Array<{ name: string; ddl: string 
     // Column definition: start of a line or after '(' / ',', optional
     // backtick/double-quote (drizzle uses backticks), then whitespace.
     if (!new RegExp(`(?:^|[(,])\\s*[\`"]?${column}[\`"]?\\s`, "m").test(t.ddl)) continue;
+    // SQLite can't parenthesise a compound arm to attach a LIMIT, so the cap
+    // lives in a subquery — the LIMIT binds to this column, not the union.
     parts.push(
-      `SELECT 'distinct', '${sqlLiteral(`${table}.${column}`)}', "${column}" FROM "${table}" GROUP BY "${column}"`,
+      `SELECT 'distinct', '${sqlLiteral(`${table}.${column}`)}', value FROM (SELECT "${column}" AS value FROM "${table}" GROUP BY "${column}" LIMIT ${DISTINCT_LIMIT})`,
     );
   }
 
@@ -221,7 +242,7 @@ db:prod — inspect the production SQLite DB over SSH (read-only).
 
 USAGE
   bun run db:prod -- "<sql>"      run one read-only query, JSON rows out
-  bun run db:prod -- --schema     tables, row counts, DDL, status-column values
+  bun run db:prod -- --schema     tables, row counts, DDL, status values (≤20/column)
   bun run db:prod -- --pull       copy a consistent snapshot locally, print its path
   bun run db:prod -- --help
 
@@ -356,7 +377,14 @@ async function schemaCommand(): Promise<never> {
     distinctValues,
     notes: SCHEMA_NOTES,
   };
-  process.stdout.write(JSON.stringify(out, null, 2) + "\n");
+  let text = JSON.stringify(out, null, 2);
+  if (Buffer.byteLength(text, "utf8") > MAX_BYTES) {
+    text = JSON.stringify(out);
+    process.stderr.write(
+      JSON.stringify({ warning: "schema exceeded the pretty-print cap; emitted compact" }) + "\n",
+    );
+  }
+  process.stdout.write(text + "\n");
   process.exit(0);
 }
 
@@ -368,12 +396,22 @@ async function pullCommand(): Promise<never> {
   const remoteTmp = `/tmp/otb-db-prod-${id}.db`;
   const localPath = join(tmpdir(), `otb-prod-snapshot-${id}.db`);
 
-  // .backup is WAL-consistent; cat streams the file back over ssh; the remote
-  // copy is removed whether or not the backup succeeded, and the exit code of
-  // the backup/cat chain is preserved.
+  // Exclusive 0600 creation: the snapshot is a full copy of prod, so it must
+  // never be readable by other users on the machine, and a planted symlink or
+  // pre-created file at the guessable path must fail the run, not be written.
+  try {
+    closeSync(openSync(localPath, "wx", 0o600));
+  } catch (e) {
+    emitError(4, { error: "ssh", reason: `cannot create local snapshot: ${(e as Error).message}` });
+  }
+
+  // umask 077 so sqlite3's remote copy is owner-only too; the EXIT trap
+  // removes it even when the connection dies (ssh SIGKILL, user interrupt),
+  // which the plain trailing rm could not guarantee. The backup/cat chain's
+  // exit status still propagates.
   const remoteCmd =
-    `sqlite3 -readonly ${shellQuote(path)} ".backup ${remoteTmp}" && cat ${shellQuote(remoteTmp)}; ` +
-    `rc=$?; rm -f ${shellQuote(remoteTmp)}; exit $rc`;
+    `umask 077; trap 'rm -f ${shellQuote(remoteTmp)}' EXIT; ` +
+    `sqlite3 -readonly ${shellQuote(path)} ".backup ${remoteTmp}" && cat ${shellQuote(remoteTmp)}`;
 
   const proc = Bun.spawn(["ssh", "-o", "BatchMode=yes", host, remoteCmd], {
     stdout: "pipe",

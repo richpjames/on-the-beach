@@ -172,7 +172,7 @@ bun run db:prod -- --help
 
 `--schema` is the best starting point for exploration: it returns every table's DDL and row count, the indexes, the distinct values of status-like columns (`listen_status`, `origin`, alert statuses…), and a list of storage quirks. Notably: timestamps are integer **unix seconds** (`datetime(created_at, 'unixepoch')`), booleans are 0/1, `rating` is out of 100, and some columns hold JSON as text.
 
-`--pull` takes a WAL-consistent snapshot (sqlite3 `.backup`), streams it to a local temp file and prints its path. Query that copy directly with `sqlite3` or `bun:sqlite` — no SSH round-trip per query, and prod is untouched. Delete the file when done.
+`--pull` takes a WAL-consistent snapshot (sqlite3 `.backup`), streams it to a local temp file **created 0600** (owner-only — it is a full copy of prod) and prints its path. The remote copy is created under `umask 077` and removed by a shell `trap`, so it is cleaned up even if the connection drops mid-stream. Query the copy directly with `sqlite3` or `bun:sqlite` — no SSH round-trip per query, and prod is untouched. Delete the local file when done.
 
 Output is JSON on stdout. Errors and truncation warnings are single-line JSON on stderr. Query output is capped at 1 MB to avoid swamping agent context windows — truncation cuts at a row boundary (stdout stays valid JSON) and the warning reports returned/total rows. Use `LIMIT` and refined `WHERE` clauses.
 
