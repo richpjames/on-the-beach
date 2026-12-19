@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { goto } from "$app/navigation";
+  import { beforeNavigate, goto } from "$app/navigation";
   import { page } from "$app/state";
   import { onMount } from "svelte";
   import type { ItemSuggestion, ListenStatus, MusicItemFull, StackWithCount } from "../../../domain/types";
@@ -142,7 +142,13 @@
         // Non-critical — ignore failures silently
       });
 
+    // A navigation starting means this view is being left: a pending
+    // address-bar write must not land on the page we're going to. Kit drops
+    // this callback when the component goes away.
+    beforeNavigate(cancelAddressBarWrite);
+
     return () => {
+      cancelAddressBarWrite();
       app.stop();
       form.stop();
     };
@@ -289,14 +295,27 @@
    * it lands before that frame instead, and puts part of its cost back in
    * front of the results.
    */
+  // The pending address-bar write's frame and timer. Tracked so a navigation
+  // starting (a click through to a release, browser back) or this component
+  // going away can cancel it: left running, it would replace the history
+  // entry of the page we navigated to, or race that navigation.
+  let addressBarFrame = 0;
+  let addressBarTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function cancelAddressBarWrite(): void {
+    cancelAnimationFrame(addressBarFrame);
+    clearTimeout(addressBarTimer);
+  }
+
   function writeAddressBarAfterResults(query: string): void {
     // A newer query took over while this one was in flight: its own settle
     // writes the address bar.
     if (ctx.searchQuery !== query) return;
+    cancelAddressBarWrite();
     // A frame callback runs before its frame is painted; a timer set from
     // inside one runs after.
-    requestAnimationFrame(() => {
-      setTimeout(() => {
+    addressBarFrame = requestAnimationFrame(() => {
+      addressBarTimer = setTimeout(() => {
         if (ctx.searchQuery !== query) return;
         // Read afresh: the view may have moved on since the request went out.
         const href = listHref;
