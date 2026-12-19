@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
-import { enqueueEnrichment } from "../../app/enrichment-queue";
+import { createEnrichmentQueue, type EnrichmentQueue } from "../../app/enrichment-queue";
 
 const CONCURRENCY = "OTB_ENRICHMENT_QUEUE_CONCURRENCY";
 const MIN_GAP = "OTB_ENRICHMENT_QUEUE_MIN_GAP_MS";
@@ -7,12 +7,21 @@ const MAX_JITTER = "OTB_ENRICHMENT_QUEUE_MAX_JITTER_MS";
 
 let before: Record<string, string | undefined>;
 
+// A private queue per test. The app shares one queue, but bun runs the whole
+// suite in a single process: a fire-and-forget enrichment still in flight from
+// an earlier file holds a slot in the shared queue, which would otherwise skew
+// these concurrency assertions (and a failed assertion here used to leave a
+// gate un-released, wedging every later test in the file). A fresh instance is
+// immune to both.
+let queue: EnrichmentQueue;
+
 beforeEach(() => {
   before = {
     [CONCURRENCY]: process.env[CONCURRENCY],
     [MIN_GAP]: process.env[MIN_GAP],
     [MAX_JITTER]: process.env[MAX_JITTER],
   };
+  queue = createEnrichmentQueue();
 });
 
 afterEach(() => {
@@ -50,7 +59,7 @@ describe("enqueueEnrichment", () => {
       running -= 1;
     };
 
-    const done = Promise.all([1, 2, 3, 4].map(() => enqueueEnrichment(makeJob())));
+    const done = Promise.all([1, 2, 3, 4].map(() => queue.enqueue(makeJob())));
     await tick();
     await tick();
 
@@ -70,7 +79,7 @@ describe("enqueueEnrichment", () => {
     const setTimeoutSpy = spyOn(globalThis, "setTimeout");
     let ran = false;
 
-    await enqueueEnrichment(async () => {
+    await queue.enqueue(async () => {
       ran = true;
     });
 
@@ -82,7 +91,7 @@ describe("enqueueEnrichment", () => {
     setQueue({ concurrency: 1, gap: 20, jitter: 0 });
 
     let ran = false;
-    const done = enqueueEnrichment(async () => {
+    const done = queue.enqueue(async () => {
       ran = true;
     });
 
@@ -100,11 +109,11 @@ describe("enqueueEnrichment", () => {
     setQueue({ concurrency: 1, gap: 0, jitter: 0 });
 
     const order: string[] = [];
-    const failing = enqueueEnrichment(async () => {
+    const failing = queue.enqueue(async () => {
       order.push("fail");
       throw new Error("boom");
     });
-    const passing = enqueueEnrichment(async () => {
+    const passing = queue.enqueue(async () => {
       order.push("pass");
     });
 
@@ -119,7 +128,7 @@ describe("enqueueEnrichment", () => {
     const order: number[] = [];
     await Promise.all(
       [1, 2, 3].map((n) =>
-        enqueueEnrichment(async () => {
+        queue.enqueue(async () => {
           order.push(n);
         }),
       ),
@@ -129,6 +138,6 @@ describe("enqueueEnrichment", () => {
 
   test("resolves with the job's own value", async () => {
     setQueue({ concurrency: 1, gap: 0, jitter: 0 });
-    await expect(enqueueEnrichment(() => "done")).resolves.toBe("done");
+    await expect(queue.enqueue(() => "done")).resolves.toBe("done");
   });
 });

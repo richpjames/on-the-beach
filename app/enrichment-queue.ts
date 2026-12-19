@@ -18,6 +18,12 @@
 // dispatches, and a failure never wedges the queue — the job's rejection is
 // still delivered to the caller that enqueued it, while the tail swallows it
 // so the next job starts anyway.
+//
+// The queue is a factory so its pacing logic can be tested on a private
+// instance. The app shares one default queue (below), but a unit test must not
+// inherit the slots held by another file's fire-and-forget jobs: bun runs the
+// whole suite in one process, and an enrichment still in flight from an earlier
+// file would otherwise occupy a slot and skew the concurrency assertions.
 // ---------------------------------------------------------------------------
 
 export type EnrichmentJob<T = unknown> = () => Promise<T> | T;
@@ -63,60 +69,77 @@ interface Waiter {
   reject: (err: unknown) => void;
 }
 
-let activeCount = 0;
-const waiters: Waiter[] = [];
+export interface EnrichmentQueue {
+  /**
+   * Run `job` through the paced queue, resolving with its value when it
+   * finishes and rejecting when it throws. The caller sees its own failure and
+   * logs it exactly as before; the queue swallows the same failure internally
+   * so it never wedges.
+   */
+  enqueue<T>(job: EnrichmentJob<T>): Promise<T>;
+}
 
-// The tail the next dispatch chains on. It resolves once the previous
-// dispatch's *delay* has elapsed, so starts are spaced — it never waits on a
-// job's completion, which is what the concurrency cap is for.
-let dispatchTail: Promise<void> = Promise.resolve();
+/** A fresh paced queue with its own slots, waiting line and dispatch tail. */
+export function createEnrichmentQueue(): EnrichmentQueue {
+  let activeCount = 0;
+  const waiters: Waiter[] = [];
 
-function drain(): void {
-  while (activeCount < maxConcurrent() && waiters.length > 0) {
-    const waiter = waiters.shift()!;
-    activeCount += 1;
-    scheduleStart(waiter);
+  // The tail the next dispatch chains on. It resolves once the previous
+  // dispatch's *delay* has elapsed, so starts are spaced — it never waits on a
+  // job's completion, which is what the concurrency cap is for.
+  let dispatchTail: Promise<void> = Promise.resolve();
+
+  function drain(): void {
+    while (activeCount < maxConcurrent() && waiters.length > 0) {
+      const waiter = waiters.shift()!;
+      activeCount += 1;
+      scheduleStart(waiter);
+    }
   }
-}
 
-function scheduleStart(waiter: Waiter): void {
-  const delay = dispatchDelayMs();
-  // Spaced from the previous dispatch's delay, not the previous job's
-  // completion: a slow job must not hold the next slot back.
-  const start = dispatchTail.then(() => sleep(delay));
-  dispatchTail = start;
+  function scheduleStart(waiter: Waiter): void {
+    const delay = dispatchDelayMs();
+    // Spaced from the previous dispatch's delay, not the previous job's
+    // completion: a slow job must not hold the next slot back.
+    const start = dispatchTail.then(() => sleep(delay));
+    dispatchTail = start;
 
-  start.then(() => waiter.job()).then(
-    (value) => {
-      activeCount -= 1;
-      waiter.resolve(value);
+    start
+      .then(() => waiter.job())
+      .then(
+        (value) => {
+          activeCount -= 1;
+          waiter.resolve(value);
+          drain();
+        },
+        (err) => {
+          // A rejected job still frees its slot and lets the next one run — the
+          // queue's job is spacing, not retrying, and a wedged job must not hold
+          // the gate shut for everyone behind it. The rejection still reaches the
+          // caller through its own promise.
+          activeCount -= 1;
+          waiter.reject(err);
+          drain();
+        },
+      );
+  }
+
+  function enqueue<T>(job: EnrichmentJob<T>): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      waiters.push({
+        job: job as () => unknown,
+        resolve: resolve as (value: unknown) => void,
+        reject: reject as (err: unknown) => void,
+      });
       drain();
-    },
-    (err) => {
-      // A rejected job still frees its slot and lets the next one run — the
-      // queue's job is spacing, not retrying, and a wedged job must not hold
-      // the gate shut for everyone behind it. The rejection still reaches the
-      // caller through its own promise.
-      activeCount -= 1;
-      waiter.reject(err);
-      drain();
-    },
-  );
-}
-
-/**
- * Run `job` through the paced queue, resolving with its value when it finishes
- * and rejecting when it throws. The caller sees its own failure and logs it
- * exactly as before; the queue swallows the same failure internally so it
- * never wedges.
- */
-export function enqueueEnrichment<T>(job: EnrichmentJob<T>): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    waiters.push({
-      job: job as () => unknown,
-      resolve: resolve as (value: unknown) => void,
-      reject: reject as (err: unknown) => void,
     });
-    drain();
-  });
+  }
+
+  return { enqueue };
 }
+
+// The one queue the app shares, so a burst of enrichments is paced across all
+// callers rather than each caller pacing its own.
+const defaultQueue = createEnrichmentQueue();
+
+export const enqueueEnrichment = defaultQueue.enqueue;
