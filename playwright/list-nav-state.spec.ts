@@ -263,6 +263,17 @@ test.describe("List view state in the URL", () => {
       () => new Promise<void>((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0))),
     );
     await expect(page).toHaveURL(/\/r\/\d+/);
+
+    // Browser back must land on the search, not the unfiltered list. This is
+    // the end-to-end guarantee; the flush on leave stamps the query onto the
+    // list's history entry so it survives even when the deferred write is
+    // dropped. (The race is also masked at runtime by the machine-to-URL
+    // effect flushing synchronously on click, so this guards the behaviour
+    // rather than isolating the flush.)
+    await page.goBack();
+    await expect(page).toHaveURL(/[?&]q=harbour/);
+    await expect(page.locator(".music-card")).toHaveCount(1);
+    await expect(page.locator(".music-card")).toContainText("Harbour Lights");
   });
 
   test("the home list defaults to the listened view", async ({ page, request }) => {

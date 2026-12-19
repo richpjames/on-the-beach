@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { beforeNavigate, goto } from "$app/navigation";
+  import { beforeNavigate, goto, replaceState } from "$app/navigation";
   import { page } from "$app/state";
   import { onMount } from "svelte";
   import type { ItemSuggestion, ListenStatus, MusicItemFull, StackWithCount } from "../../../domain/types";
@@ -143,9 +143,11 @@
       });
 
     // A navigation starting means this view is being left: a pending
-    // address-bar write must not land on the page we're going to. Kit drops
-    // this callback when the component goes away.
-    beforeNavigate(cancelAddressBarWrite);
+    // address-bar write is flushed onto the list's history entry (so the
+    // search query isn't lost) and its callbacks cancelled, so nothing lands
+    // on the page we're going to. Kit drops this callback when the component
+    // goes away.
+    beforeNavigate(flushAddressBarWrite);
 
     return () => {
       cancelAddressBarWrite();
@@ -295,16 +297,34 @@
    * it lands before that frame instead, and puts part of its cost back in
    * front of the results.
    */
-  // The pending address-bar write's frame and timer. Tracked so a navigation
-  // starting (a click through to a release, browser back) or this component
-  // going away can cancel it: left running, it would replace the history
-  // entry of the page we navigated to, or race that navigation.
+  // The pending address-bar write's frame and timer, and the query it is for.
+  // Tracked so a navigation starting (a click through to a release, browser
+  // back) or this component going away can flush or cancel it: left running,
+  // it would replace the history entry of the page we navigated to, or race
+  // that navigation.
   let addressBarFrame = 0;
   let addressBarTimer: ReturnType<typeof setTimeout> | undefined;
+  let pendingAddressBarQuery: string | null = null;
 
   function cancelAddressBarWrite(): void {
     cancelAnimationFrame(addressBarFrame);
     clearTimeout(addressBarTimer);
+    pendingAddressBarQuery = null;
+  }
+
+  // Leaving the list with a search-URL write still pending: stamp the query
+  // onto the list's history entry now, synchronously, so dropping the deferred
+  // write doesn't lose it — browser back must land on the search results, not
+  // the unfiltered list. replaceState updates the entry without starting a
+  // navigation (a goto here would abort the one we're leaving on). syncedHref
+  // is left for the URL→machine effect to reconcile when the entry is restored.
+  function flushAddressBarWrite(): void {
+    const query = pendingAddressBarQuery;
+    if (query === null) return;
+    cancelAddressBarWrite();
+    if (ctx.searchQuery !== query) return;
+    const href = listHref;
+    if (href !== null) replaceState(href, page.state);
   }
 
   function writeAddressBarAfterResults(query: string): void {
@@ -312,10 +332,14 @@
     // writes the address bar.
     if (ctx.searchQuery !== query) return;
     cancelAddressBarWrite();
+    pendingAddressBarQuery = query;
     // A frame callback runs before its frame is painted; a timer set from
     // inside one runs after.
     addressBarFrame = requestAnimationFrame(() => {
       addressBarTimer = setTimeout(() => {
+        // This write is happening now; a navigation from here on must not
+        // flush it a second time.
+        pendingAddressBarQuery = null;
         if (ctx.searchQuery !== query) return;
         // Read afresh: the view may have moved on since the request went out.
         const href = listHref;
