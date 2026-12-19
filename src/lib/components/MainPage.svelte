@@ -6,6 +6,7 @@
   import { buildContextKey, buildMusicItemFilters } from "../../ui/logic/music-list";
   import {
     buildListHref,
+    buildListSearch,
     buildReleaseHref,
     buildStackPath,
     isDefaultListViewState,
@@ -18,6 +19,7 @@
   import type { RatingSettings } from "../../../app/settings";
   import { addFormMachine } from "../../ui/state/add-form-machine";
   import { appMachine } from "../../ui/state/app-machine";
+  import { cachedListItems, rememberListView } from "../../ui/state/list-view-cache";
   import {
     buildPrimaryFeedHref,
     buildPrimaryFeedTitle,
@@ -64,6 +66,21 @@
   // svelte-ignore state_referenced_locally
   const launchAction = parseLaunchAction(page.url.searchParams);
 
+  // The payload only covers the default view of the scope it was loaded for,
+  // so anything else needs a refetch as soon as we hydrate.
+  // svelte-ignore state_referenced_locally
+  const needsListRefresh =
+    initialStackId !== data.stackId || !isDefaultListViewState(initialView, initialStackId);
+  // The view the address bar describes, in the same shape `listHref` builds, so
+  // it can key the view cache below.
+  // svelte-ignore state_referenced_locally
+  const initialHref = page.url.pathname + buildListSearch(initialView, initialStackId);
+  // Returning to a view we've already shown (back from a release page, browser
+  // back/forward): paint its items straight away instead of the server's
+  // default view. The refetch below still runs, so the data stays fresh.
+  // svelte-ignore state_referenced_locally
+  const rememberedItems = needsListRefresh ? cachedListItems(initialHref) : undefined;
+
   // svelte-ignore state_referenced_locally
   const app = useMachine(appMachine, {
     input: {
@@ -78,10 +95,7 @@
           ? "date-added"
           : initialView.sort,
       currentSortDirection: initialView.sortDirection,
-      // The payload only covers the default view of the scope it was loaded
-      // for, so anything else needs a refetch as soon as we hydrate.
-      needsListRefresh:
-        initialStackId !== data.stackId || !isDefaultListViewState(initialView, initialStackId),
+      needsListRefresh,
     },
   });
   const form = useMachine(addFormMachine, { input: { api } });
@@ -89,7 +103,7 @@
   const ctx = $derived(app.snapshot.context);
 
   // svelte-ignore state_referenced_locally
-  let items = $state(data.items);
+  let items = $state(rememberedItems ?? data.items);
   let childStacks = $state<Array<{ id: number; name: string; item_count: number }>>([]);
 
   let suggestions = $state<ItemSuggestion[]>([]);
@@ -162,12 +176,21 @@
   // `refreshList` because its fetch runs with the query in hand.
   let settledSearch = initialView.search;
 
+  // The href `items` were fetched for, or null while they still belong to a
+  // different view (the server's default payload under a non-default URL).
+  // Only items that match their href may go into the view cache — mid-typing
+  // and mid-refetch the address bar runs ahead of the cards.
+  let itemsHref: string | null = needsListRefresh && !rememberedItems ? null : initialHref;
+
   // Aborts the in-flight list fetch whenever a newer view supersedes it, so a
   // slow early response can never clobber a later one.
   let listFetchAbort: AbortController | undefined;
 
   async function refreshList(): Promise<void> {
     settledSearch = ctx.searchQuery;
+    // Stamp the view this fetch describes before awaiting: the context may
+    // move on while the request is in flight.
+    const href = listHref;
     listFetchAbort?.abort();
     const controller = new AbortController();
     listFetchAbort = controller;
@@ -182,11 +205,23 @@
     try {
       const result = await api.listMusicItems(filters, { signal: controller.signal });
       items = result.items;
+      itemsHref = href;
     } catch (error) {
       // A superseded fetch aborting is expected; real failures surface as before.
       if (!controller.signal.aborted) throw error;
     }
   }
+
+  // Keep the view cache holding what the screen shows, so leaving and coming
+  // back can repaint it without waiting on a fetch. Re-runs when the items or
+  // the href move; the `itemsHref` guard keeps stale cards out of it. `items`
+  // is read before the guard so the effect subscribes to it even when the
+  // first run writes nothing.
+  $effect(() => {
+    const href = listHref;
+    const shown = items;
+    if (href !== null && href === itemsHref) rememberListView(href, shown);
+  });
 
   async function refreshChildStacks(): Promise<void> {
     childStacks = ctx.currentStack !== null ? await api.getStackChildren(ctx.currentStack) : [];

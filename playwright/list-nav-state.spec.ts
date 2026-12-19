@@ -1,4 +1,4 @@
-import type { APIRequestContext } from "@playwright/test";
+import type { APIRequestContext, Page } from "@playwright/test";
 import { expect, test } from "./fixtures/parallel-test";
 
 /**
@@ -30,6 +30,74 @@ async function seedStack(
   });
   expect(assign.ok()).toBe(true);
   return stackId;
+}
+
+/**
+ * Record every set of cards the list paints from here on, so a test can say
+ * not just where the list ended up but what it showed along the way. The
+ * observer sits on body: it survives the release page taking the list's DOM
+ * away and the list being rebuilt on the way back.
+ */
+async function recordCardPaints(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const w = window as unknown as { __cardPaints: number[][] };
+    w.__cardPaints = [];
+    let last = "";
+    new MutationObserver(() => {
+      const ids = [...document.querySelectorAll(".music-card[data-item-id]")]
+        .map((el) => Number(el.getAttribute("data-item-id")))
+        .sort((a, b) => a - b);
+      const key = ids.join(",");
+      if (key !== last) {
+        w.__cardPaints.push(ids);
+        last = key;
+      }
+    }).observe(document.body, { childList: true, subtree: true });
+  });
+}
+
+/**
+ * Open the queue from a filtered list, visit a release, come back, and check
+ * the way back: the listened view the server always sends must never reach the
+ * screen — the first paint back is already the queue. The background refetch
+ * is awaited so a late flash would be recorded too.
+ */
+async function expectBackRepaintsWithoutDefaultFlash(
+  page: Page,
+  request: APIRequestContext,
+  back: "in-app" | "browser",
+): Promise<void> {
+  // One release in each view, so the two views can't be mistaken for each other.
+  const listenedId = await seedRelease(request, "Already Heard", "Listened Artist");
+  const mark = await request.patch(`/api/music-items/${listenedId}`, {
+    data: { listenStatus: "listened" },
+  });
+  expect(mark.ok()).toBe(true);
+  const queuedId = await seedRelease(request, "Still Queued", "Queued Artist");
+
+  await page.goto("/?filter=to-listen");
+  await expect(page.locator(".music-card")).toHaveCount(1);
+
+  await page.locator(".music-card").first().locator("a.music-card__link").click();
+  await expect(page).toHaveURL(new RegExp(`/r/${queuedId}\\?from=`));
+
+  await recordCardPaints(page);
+  const refetch = page.waitForResponse(
+    (res) => res.url().includes("/api/music-items") && res.url().includes("listenStatus=to-listen"),
+  );
+  if (back === "in-app") await page.locator(".release-page__nav a").click();
+  else await page.goBack();
+
+  await expect(page).toHaveURL(/\/\?filter=to-listen$/);
+  await expect(page.locator(`.music-card[data-item-id="${queuedId}"]`)).toBeVisible();
+  await refetch;
+
+  const paints = await page.evaluate(
+    () => (window as unknown as { __cardPaints: number[][] }).__cardPaints,
+  );
+  const nonEmpty = paints.filter((ids) => ids.length > 0);
+  for (const ids of nonEmpty) expect(ids).not.toContain(listenedId);
+  expect(nonEmpty[0]).toEqual([queuedId]);
 }
 
 test.describe("List view state in the URL", () => {
@@ -96,6 +164,20 @@ test.describe("List view state in the URL", () => {
     await expect(page).toHaveURL(/sort=artist-name/);
     await expect(page.locator('.filter-btn[data-filter="all"]')).toHaveClass(/active/);
     await expect(page.locator("#browse-sort")).toHaveValue("artist-name");
+  });
+
+  test("in-app back from a release repaints the filtered list without flashing the default", async ({
+    page,
+    request,
+  }) => {
+    await expectBackRepaintsWithoutDefaultFlash(page, request, "in-app");
+  });
+
+  test("browser back from a release repaints the filtered list without flashing the default", async ({
+    page,
+    request,
+  }) => {
+    await expectBackRepaintsWithoutDefaultFlash(page, request, "browser");
   });
 
   test("a list URL with browsing state renders that view on a cold load", async ({
