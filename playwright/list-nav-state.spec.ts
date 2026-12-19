@@ -90,7 +90,15 @@ async function expectBackRepaintsWithoutDefaultFlash(
 
   await expect(page).toHaveURL(/\/\?filter=to-listen$/);
   await expect(page.locator(`.music-card[data-item-id="${queuedId}"]`)).toBeVisible();
-  await refetch;
+  // waitForResponse resolves at the headers; the app still has to download,
+  // parse and render the body. Wait out the download, then a painted frame:
+  // the parse and render are microtasks, flushed before this evaluate runs,
+  // and the frame wait lands after the paint they trigger — so a flash caused
+  // by the refetch itself is recorded too.
+  await (await refetch).finished();
+  await page.evaluate(
+    () => new Promise<void>((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0))),
+  );
 
   const paints = await page.evaluate(
     () => (window as unknown as { __cardPaints: number[][] }).__cardPaints,
@@ -212,6 +220,49 @@ test.describe("List view state in the URL", () => {
 
     await expect(page.locator(".music-card")).toHaveCount(2);
     await expect(page).toHaveURL(/\/\?filter=all$/);
+  });
+
+  test("clicking a search result as soon as it appears still opens the release", async ({
+    page,
+    request,
+  }) => {
+    await seedRelease(request, "Harbour Lights", "Search Artist");
+    await seedRelease(request, "Distant Machinery", "Other Artist");
+
+    await page.goto("/?filter=all");
+    await expect(page.locator(".music-card")).toHaveCount(2);
+
+    await page.locator("#url-input").fill("harbour");
+
+    // Click the result in the same turn it appears, while the address-bar
+    // write for this search is still pending (it waits a frame plus a task).
+    // This guards the fast-click flow: the click must open the release and
+    // stay there, not be bounced back to the list by a late URL write.
+    await page.evaluate(() => {
+      return new Promise<void>((resolve) => {
+        const observer = new MutationObserver(() => {
+          const link = document.querySelector<HTMLAnchorElement>(".music-card a.music-card__link");
+          if (link) {
+            observer.disconnect();
+            link.click();
+            resolve();
+          }
+        });
+        observer.observe(document.getElementById("music-list")!, {
+          childList: true,
+          subtree: true,
+        });
+      });
+    });
+
+    await expect(page).toHaveURL(/\/r\/\d+/);
+    await expect(page.locator(".release-page__nav a")).toBeVisible();
+    // Let a painted frame pass so any leftover deferred write would have
+    // fired, then check nothing bounced the page back to the list.
+    await page.evaluate(
+      () => new Promise<void>((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0))),
+    );
+    await expect(page).toHaveURL(/\/r\/\d+/);
   });
 
   test("the home list defaults to the listened view", async ({ page, request }) => {
