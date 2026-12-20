@@ -25,7 +25,8 @@
     "/uploads",
     ".mimosa",
     ".zcode",
-    ".claude"
+    ".claude",
+    ".opencode"
   ],
   "reporters": ["clear-text", "progress", "html"],
   "timeoutMS": 6000,
