@@ -333,6 +333,10 @@
   }
 
   function startEditNotes(): void {
+    // A release with no notes yet opens with an empty note to type in: the
+    // editor draws one box per entry, so without one "Add notes" would land
+    // on nothing but the action buttons.
+    if (noteEntries.length === 0) addNoteEntry();
     notesState = "editing";
   }
 
