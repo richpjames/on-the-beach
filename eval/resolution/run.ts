@@ -315,6 +315,15 @@ function printReport(strategy: ResolutionStrategy, summary: Summary, failures: n
     // so the rates above are computed over an incomplete run.
     console.log(`  ⚠ ${failures} fixture(s) had a request that did not complete — rerun to fill.`);
   }
+  const masked = summary.either.falseIdAlongsideHit;
+  if (masked > 0) {
+    // An Either hit that came with a wrong id on the other side. The wrong id
+    // is still stored, so the hit is not clean and this line says so.
+    console.log(
+      `  ${masked} of the Either hits also returned a wrong id on the other database ` +
+        `— found, but poisoned.`,
+    );
+  }
 }
 
 const runAt = new Date().toISOString();

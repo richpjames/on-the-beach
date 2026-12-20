@@ -72,7 +72,8 @@ Flags: `--strategy A,B` (default all), `--limit N`, `--model`, `--provider`, `--
 - **Two input configs.** `--config ground-truth` feeds the manifest's verified artist/title, which removes vision error and shows the resolver's ceiling. `--config e2e --vision-results <path>` replays a model's output from a `vision-eval/results/*.json` file, so a resolver change is measurable **without re-spending vision API calls**. The gap between the two is the loss attributable to vision.
 - Every e2e result file records the vision file, model and strategy it replayed (`vision` in the JSON). Without that stamp, three September runs had to be re-attributed afterwards by diffing their inputs against every candidate file.
 - **Four outcomes, deliberately asymmetric:** `hit`, `false-id`, `miss`, `correct-abstain`. A false id is written into `music_items` and poisons artwork, artist-watch baselines and release alerts downstream; a miss leaves a row that can be retried; abstaining on a record the database does not hold is correct. Blending these into one accuracy number hides the only trade-off that matters, so the report prints resolution rate (`hit / resolvable`) and false-ID rate (`false-id / total`) separately, per database and combined.
-- **The combined row is a coverage outcome, not a verdict.** A hit anywhere is a hit, and it takes priority: a wrong MusicBrainz id alongside a correct Discogs one scores `hit` on "Either", not `false-id`. In the ground-truth run four of MusicBrainz's five false ids disappear that way. Read the per-database columns when judging a resolver, and "Either" only when asking whether the record was found at all.
+- **The combined row is a coverage outcome, not a verdict.** A hit anywhere is a hit, and it takes priority: a wrong MusicBrainz id alongside a correct Discogs one scores `hit` on "Either", not `false-id`. Read the per-database columns when judging a resolver, and "Either" only when asking whether the record was found at all.
+- **A masked false id is still reported.** Those cases are counted separately as `falseIdAlongsideHit` and the report prints them under the table as "found, but poisoned": the record was identified, and a wrong id was written next to the right one. The Either hit count does not subtract them, so read the two together.
 - **Request pacing and caching.** Strategies overlap heavily (R1, R2 and R4 issue the same quoted MusicBrainz query), so responses are cached in `eval/resolution/results/search-cache.json` (gitignored) and only the requests that reach the network are paced. Minimum gap is 1.5s for MusicBrainz and 1.1s elsewhere: MusicBrainz documents ~1 req/s, but 1.1s measured out at a 503 on roughly a third of a 99-fixture run. 503 and 429 are retried with backoff rather than surfaced, because a throttled request recorded as an absence is the exact error that put three wrong entries in the manifest — and here it would silently deflate the resolution rate. Only successes are cached; a 503 is a fact about the moment, not about the catalogue. `--no-cache` bypasses all of it.
 - A run in which any request never completed prints `⚠ n fixture(s) had a request that did not complete`. That is not a resolver result — the rates above it are computed over an incomplete set.
 
@@ -80,27 +81,27 @@ Flags: `--strategy A,B` (default all), `--limit N`, `--model`, `--provider`, `--
 
 Ground truth in, resolver only (99 fixtures, R4):
 
-|             | Resolvable | Hit | False ID | Miss | Correct abstain | Resolution rate | False-ID rate |
-| ----------- | ---------- | --- | -------- | ---- | --------------- | --------------- | ------------- |
-| MusicBrainz | 55         | 51  | 5        | 1    | 42              | 92.7%           | 5.1%          |
-| Discogs     | 97         | 96  | 1        | 0    | 2               | 99.0%           | 1.0%          |
-| Either      | 97         | 96  | 1        | 0    | 2               | 99.0%           | 1.0%          |
+|             | Resolvable | Hit | False ID | Miss | Correct abstain | Resolution rate | False-ID rate | False ID alongside a hit |
+| ----------- | ---------- | --- | -------- | ---- | --------------- | --------------- | ------------- | ------------------------ |
+| MusicBrainz | 55         | 51  | 5        | 1    | 42              | 92.7%           | 5.1%          | —                        |
+| Discogs     | 97         | 96  | 1        | 0    | 2               | 99.0%           | 1.0%          | —                        |
+| Either      | 97         | 96  | 1        | 0    | 2               | 99.0%           | 1.0%          | 4                        |
 
-The resolver is not the bottleneck: given clean input it identifies 96 of 97 resolvable records, and the MusicBrainz column shows why a single-database resolver loses — 42 of its 99 outcomes are correct abstentions.
+The resolver is not the bottleneck: given clean input it identifies 96 of 97 resolvable records, and the MusicBrainz column shows why a single-database resolver loses — 42 of its 99 outcomes are correct abstentions. Four of the MusicBrainz false ids are masked by a Discogs hit in the Either column; `caetano-veloso-caetano-veloso` is the only fixture wrong on both sides.
 
 End to end, replaying each model's strategy-A output through R4:
 
-| Vision model                  | Hit | Miss | False ID | Resolution rate | False-ID rate |
-| ----------------------------- | --- | ---- | -------- | --------------- | ------------- |
-| `glm-5.3-flash`               | 73  | 15   | 9        | 75.3%           | 9.1%          |
-| `qwen3-vl-235b-a22b-instruct` | 72  | 20   | 5        | 74.2%           | 5.1%          |
-| `mistral-medium-2604`         | 60  | 28   | 9        | 61.9%           | 9.1%          |
-| `mistral-large-2512`          | 46  | 34   | 17       | 47.4%           | 17.2%         |
-| `ministral-14b-2512`          | 44  | 43   | 10       | 45.4%           | 10.1%         |
+| Vision model                  | Hit | Miss | False ID | Resolution rate | False-ID rate | False ID alongside a hit |
+| ----------------------------- | --- | ---- | -------- | --------------- | ------------- | ------------------------ |
+| `glm-5.3-flash`               | 73  | 15   | 9        | 75.3%           | 9.1%          | 4                        |
+| `qwen3-vl-235b-a22b-instruct` | 72  | 20   | 5        | 74.2%           | 5.1%          | 3                        |
+| `mistral-medium-2604`         | 60  | 28   | 9        | 61.9%           | 9.1%          | 3                        |
+| `mistral-large-2512`          | 46  | 34   | 17       | 47.4%           | 17.2%         | 1                        |
+| `ministral-14b-2512`          | 44  | 43   | 10       | 45.4%           | 10.1%         | 2                        |
 
-**Qwen is the preferred model despite scoring one hit lower.** For a collection app the two error types are not equally costly — a miss leaves an item unresolved and retryable, a false ID poisons it — so 5 false ids against GLM's 9 outweighs a single hit.
+**Qwen is the preferred model despite scoring one hit lower.** For a collection app the two error types are not equally costly — a miss leaves an item unresolved and retryable, a false ID poisons it — so 5 false ids against GLM's 9 outweighs a single hit. Counting the masked ones makes the gap wider still: GLM writes a wrong id in 13 cases to Qwen's 8.
 
-R6 (LLM adjudication) is wired up and its prompt lives in `r6-prompt.md`, but no run of it is committed yet, so it has no number here.
+R6 (LLM adjudication) does not run yet. `runStrategyR6` calls `resolveDiscogs` / `resolveMusicBrainz`, which return the single best candidate per provider with a confidence, but the prompt in `r6-prompt.md` is written for five candidates each — there is nothing to adjudicate between. It also builds its records in a shape `summarise` does not accept, so a run throws before writing a result. Fixing it means exporting the variant builders so the harness can fetch the candidate lists directly.
 
 ### Running it
 
