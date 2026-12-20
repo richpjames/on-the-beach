@@ -1,6 +1,7 @@
 import { describe, expect, mock, spyOn, test, afterEach, beforeEach } from "bun:test";
 import { eq } from "drizzle-orm";
 import * as musicbrainz from "../../adapters/musicbrainz/index";
+import * as releaseLinkCheck from "../../app/release-link-check";
 import { db } from "../../adapters/db/index";
 import { artists, itemSuggestions, musicItems } from "../../adapters/db/schema";
 import { VARIOUS_ARTISTS_MBID } from "../../app/artist-identity";
@@ -12,6 +13,7 @@ import {
   ensureSuggestionsForItemNow,
   ensureSuggestionsForToListenArtists,
   SUGGESTION_TARGET,
+  SUGGESTION_POOL_MULTIPLIER,
   __clearSuggestionSweepBackoff,
 } from "../../app/suggestions";
 
@@ -103,6 +105,9 @@ const testSuggestionSet: musicbrainz.SuggestedRelease[] = [
 describe("fetchAndStoreSuggestion", () => {
   beforeEach(() => {
     __clearSuggestionSweepBackoff();
+    // These cases are about the lookup plumbing, not the link gate: let every
+    // candidate through unverified, as an offline install would.
+    spyOn(releaseLinkCheck, "checkSuggestionLink").mockResolvedValue({ kind: "unchecked" });
   });
 
   afterEach(() => {
@@ -234,7 +239,9 @@ describe("fetchAndStoreSuggestion", () => {
     });
 
     expect(outcome).toBe("stored");
-    expect(mbSpy.mock.calls[0][0].limit).toBe(SUGGESTION_TARGET);
+    // A pool larger than the set: the link gate rejects some candidates, and
+    // the headroom lets the lookup walk past them and still fill the slots.
+    expect(mbSpy.mock.calls[0][0].limit).toBe(SUGGESTION_TARGET * SUGGESTION_POOL_MULTIPLIER);
     const rows = await db
       .select()
       .from(itemSuggestions)
@@ -259,7 +266,7 @@ describe("fetchAndStoreSuggestion", () => {
 
     expect(outcome).toBe("stored");
     // One already on file, so only the remaining slots are asked for.
-    expect(mbSpy.mock.calls[0][0].limit).toBe(SUGGESTION_TARGET - 1);
+    expect(mbSpy.mock.calls[0][0].limit).toBe((SUGGESTION_TARGET - 1) * SUGGESTION_POOL_MULTIPLIER);
     const rows = await db
       .select()
       .from(itemSuggestions)
@@ -398,9 +405,179 @@ describe("fetchAndStoreSuggestion", () => {
   });
 });
 
+describe("suggestion link gate", () => {
+  beforeEach(() => {
+    __clearSuggestionSweepBackoff();
+  });
+
+  afterEach(() => {
+    mock.restore();
+    delete process.env.OTB_DISABLE_EXTERNAL_LOOKUPS;
+  });
+
+  const unlistenable: musicbrainz.SuggestedRelease = {
+    title: "Nowhere To Hear It",
+    itemType: "album",
+    year: 1995,
+    musicbrainzReleaseId: "release-nowhere",
+    musicbrainzReleaseGroupId: "group-nowhere",
+  };
+
+  test("stores only candidates with a listening link, best first", async () => {
+    spyOn(musicbrainz, "findSuggestedReleases").mockResolvedValue([unlistenable, testSuggestion]);
+    spyOn(releaseLinkCheck, "checkSuggestionLink").mockImplementation(async (query) =>
+      query.title === unlistenable.title
+        ? { kind: "none" }
+        : { kind: "found", url: "https://music.apple.com/album/1", foundBy: "Apple Music" },
+    );
+    const { itemId } = await createArtistWithItem("Link Gate Band", "Source Album");
+
+    const outcome = await fetchAndStoreSuggestion({
+      id: itemId,
+      artist_name: "Link Gate Band",
+      year: 1995,
+      musicbrainz_artist_id: null,
+    });
+
+    expect(outcome).toBe("stored");
+    const rows = await db
+      .select()
+      .from(itemSuggestions)
+      .where(eq(itemSuggestions.sourceItemId, itemId));
+    expect(rows.map((row) => row.title)).toEqual(["Tri Repetae"]);
+  });
+
+  test("asks the gate about each candidate with its MusicBrainz ids", async () => {
+    spyOn(musicbrainz, "findSuggestedReleases").mockResolvedValue([testSuggestion]);
+    const gateSpy = spyOn(releaseLinkCheck, "checkSuggestionLink").mockResolvedValue({
+      kind: "found",
+      url: "https://music.apple.com/album/1",
+      foundBy: "Apple Music",
+    });
+    const { itemId } = await createArtistWithItem("Gate Query Band", "Source Album");
+
+    await fetchAndStoreSuggestion({
+      id: itemId,
+      artist_name: "Gate Query Band",
+      year: null,
+      musicbrainz_artist_id: null,
+    });
+
+    expect(gateSpy).toHaveBeenCalledTimes(1);
+    expect(gateSpy.mock.calls[0][0]).toEqual({
+      title: "Tri Repetae",
+      artistName: "Gate Query Band",
+      musicbrainzReleaseId: "mb-release-uuid",
+      musicbrainzReleaseGroupId: "mb-release-group-uuid",
+    });
+  });
+
+  test("reports no-candidates and backs off when nothing can be heard anywhere", async () => {
+    spyOn(musicbrainz, "findSuggestedReleases").mockResolvedValue([unlistenable]);
+    spyOn(releaseLinkCheck, "checkSuggestionLink").mockResolvedValue({ kind: "none" });
+    const { itemId } = await createArtistWithItem("Silent Catalogue Band", "Source Album");
+    const summary = {
+      id: itemId,
+      artist_name: "Silent Catalogue Band",
+      year: null,
+      musicbrainz_artist_id: null,
+    };
+
+    expect(await fetchAndStoreSuggestion(summary)).toBe("no-candidates");
+    expect(await fetchAndStoreSuggestion(summary)).toBe("skipped");
+    const rows = await db
+      .select()
+      .from(itemSuggestions)
+      .where(eq(itemSuggestions.sourceItemId, itemId));
+    expect(rows.length).toBe(0);
+  });
+
+  test("reports error without backing off when a check could not complete", async () => {
+    spyOn(musicbrainz, "findSuggestedReleases").mockResolvedValue([testSuggestion]);
+    spyOn(releaseLinkCheck, "checkSuggestionLink").mockResolvedValue({
+      kind: "failed",
+      message: "MusicBrainz returned 503",
+    });
+    const { itemId } = await createArtistWithItem("Flaky Gate Band", "Source Album");
+    const summary = {
+      id: itemId,
+      artist_name: "Flaky Gate Band",
+      year: null,
+      musicbrainz_artist_id: null,
+    };
+
+    // A failed check is not an absence — the next attempt must retry, not
+    // sit out the 24h no-candidates backoff.
+    expect(await fetchAndStoreSuggestion(summary)).toBe("error");
+    expect(await fetchAndStoreSuggestion(summary)).toBe("error");
+  });
+
+  test("stores what passed even when a later check failed, and retries the rest", async () => {
+    spyOn(musicbrainz, "findSuggestedReleases").mockResolvedValue([testSuggestion, unlistenable]);
+    spyOn(releaseLinkCheck, "checkSuggestionLink").mockImplementation(async (query) =>
+      query.title === testSuggestion.title
+        ? { kind: "found", url: "https://music.apple.com/album/1", foundBy: "Apple Music" }
+        : { kind: "failed", message: "MusicBrainz returned 503" },
+    );
+    const { itemId } = await createArtistWithItem("Partial Gate Band", "Source Album");
+    const summary = {
+      id: itemId,
+      artist_name: "Partial Gate Band",
+      year: null,
+      musicbrainz_artist_id: null,
+    };
+
+    expect(await fetchAndStoreSuggestion(summary)).toBe("stored");
+    // The failure must not back the artist off — the unverified candidate is
+    // retried on the next attempt rather than written off for a day.
+    expect(await fetchAndStoreSuggestion(summary)).toBe("stored");
+  });
+
+  test("stops checking once the slots are filled", async () => {
+    const pool = Array.from({ length: SUGGESTION_TARGET * SUGGESTION_POOL_MULTIPLIER }, (_, i) => ({
+      ...testSuggestion,
+      title: `Record ${i}`,
+      musicbrainzReleaseId: `release-${i}`,
+      musicbrainzReleaseGroupId: `group-${i}`,
+    }));
+    spyOn(musicbrainz, "findSuggestedReleases").mockResolvedValue(pool);
+    const gateSpy = spyOn(releaseLinkCheck, "checkSuggestionLink").mockResolvedValue({
+      kind: "found",
+      url: "https://music.apple.com/album/1",
+      foundBy: "Apple Music",
+    });
+    const { itemId } = await createArtistWithItem("Enough Band", "Source Album");
+
+    await fetchAndStoreSuggestion({
+      id: itemId,
+      artist_name: "Enough Band",
+      year: null,
+      musicbrainz_artist_id: null,
+    });
+
+    expect(gateSpy).toHaveBeenCalledTimes(SUGGESTION_TARGET);
+  });
+
+  test("stores candidates unverified when external lookups are switched off", async () => {
+    process.env.OTB_DISABLE_EXTERNAL_LOOKUPS = "1";
+    spyOn(musicbrainz, "findSuggestedReleases").mockResolvedValue([testSuggestion]);
+    const { itemId } = await createArtistWithItem("Offline Gate Band", "Source Album");
+
+    const outcome = await fetchAndStoreSuggestion({
+      id: itemId,
+      artist_name: "Offline Gate Band",
+      year: null,
+      musicbrainz_artist_id: null,
+    });
+
+    expect(outcome).toBe("stored");
+  });
+});
+
 describe("findPendingSuggestionsForItem", () => {
   beforeEach(() => {
     __clearSuggestionSweepBackoff();
+    spyOn(releaseLinkCheck, "checkSuggestionLink").mockResolvedValue({ kind: "unchecked" });
   });
 
   afterEach(() => {
@@ -536,6 +713,7 @@ describe("ensureSuggestionsForItemNow", () => {
   beforeEach(() => {
     __clearSuggestionSweepBackoff();
     delete process.env.OTB_DISABLE_EXTERNAL_LOOKUPS;
+    spyOn(releaseLinkCheck, "checkSuggestionLink").mockResolvedValue({ kind: "unchecked" });
   });
 
   afterEach(() => {
@@ -629,6 +807,7 @@ describe("ensureSuggestionsForToListenArtists", () => {
     // The sweep opens with the release-group backfill; stub it so rows left by
     // other tests can't send these cases to the real MusicBrainz.
     spyOn(musicbrainz, "fetchReleaseGroupIdForRelease").mockResolvedValue([]);
+    spyOn(releaseLinkCheck, "checkSuggestionLink").mockResolvedValue({ kind: "unchecked" });
   });
 
   afterEach(() => {

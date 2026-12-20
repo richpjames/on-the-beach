@@ -14,6 +14,8 @@ import {
 import { createMusicItemDirect } from "./music-item-store";
 import {
   checkReleaseLink,
+  isListenableRelation,
+  LINK_LABELS,
   persistReleaseLink,
   type ReleaseLink,
   type ReleaseLinkOutcome,
@@ -128,26 +130,6 @@ export async function listReleaseAlerts(
 // asks MusicBrainz, once, for the rest.
 // ---------------------------------------------------------------------------
 
-/** Sites you can hear a record on, as opposed to read about it. */
-const LISTENABLE_RELATION_TYPES = new Set(["streaming", "free streaming", "download for free"]);
-
-const LINK_LABELS: ReadonlyArray<{ host: string; label: string; listenable: boolean }> = [
-  { host: "bandcamp.com", label: "Bandcamp", listenable: true },
-  { host: "music.apple.com", label: "Apple Music", listenable: true },
-  { host: "open.spotify.com", label: "Spotify", listenable: true },
-  { host: "soundcloud.com", label: "SoundCloud", listenable: true },
-  { host: "youtube.com", label: "YouTube", listenable: true },
-  { host: "youtu.be", label: "YouTube", listenable: true },
-  { host: "tidal.com", label: "Tidal", listenable: true },
-  { host: "deezer.com", label: "Deezer", listenable: true },
-  { host: "qobuz.com", label: "Qobuz", listenable: true },
-  { host: "mixcloud.com", label: "Mixcloud", listenable: true },
-  { host: "discogs.com", label: "Discogs", listenable: false },
-  { host: "wikidata.org", label: "Wikidata", listenable: false },
-  { host: "wikipedia.org", label: "Wikipedia", listenable: false },
-  { host: "rateyourmusic.com", label: "RateYourMusic", listenable: false },
-];
-
 /** Strip the leading "www." so "www.discogs.com" reads as the site it is. */
 function hostLabel(hostname: string): string {
   return hostname.replace(/^www\./, "");
@@ -170,11 +152,7 @@ function describeLink(relation: MbUrlRelation): ReleaseAlertDetailLink | null {
     url: relation.url,
     label: known?.label ?? hostLabel(hostname),
     kind: relation.type,
-    // The relationship type is the authority — MB marks a Bandcamp page that
-    // is download-only as such — and the host table only fills its silence.
-    listenable: relation.type
-      ? LISTENABLE_RELATION_TYPES.has(relation.type)
-      : (known?.listenable ?? false),
+    listenable: isListenableRelation(relation),
   };
 }
 
