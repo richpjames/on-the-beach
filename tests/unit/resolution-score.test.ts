@@ -97,13 +97,38 @@ describe("scoreCase", () => {
     expect(score.either).toBe("hit");
   });
 
-  test("a false id counts against the run even when the other database was right", () => {
+  test("a false id with nothing to mask it is a false id for coverage too", () => {
+    // Wrong Discogs id, MusicBrainz abstained: no hit anywhere to hide behind.
     const score = scoreCase(
       fixture(),
       returned({ discogsMasterId: 999, musicbrainzReleaseGroupId: null }),
     );
-    // The wrong Discogs id gets stored regardless of what MusicBrainz said.
+    expect(score.discogs).toBe("false-id");
     expect(score.either).toBe("false-id");
+    expect(score.falseIdAlongsideHit).toBe(false);
+  });
+
+  test("a wrong id alongside a hit stays visible even though coverage says hit", () => {
+    // MusicBrainz right, Discogs wrong. Either reports coverage, so this is a
+    // hit — but a wrong Discogs id is stored alongside the right one, so the
+    // case must not read as clean. This is the masking the counter exists for.
+    const score = scoreCase(
+      fixture(),
+      returned({ musicbrainzReleaseGroupId: "rg-1", discogsMasterId: 999 }),
+    );
+    expect(score.mb).toBe("hit");
+    expect(score.discogs).toBe("false-id");
+    expect(score.either).toBe("hit");
+    expect(score.falseIdAlongsideHit).toBe(true);
+  });
+
+  test("the counter does not fire when both databases agree", () => {
+    const bothWrong = scoreCase(
+      fixture(),
+      returned({ musicbrainzReleaseGroupId: "rg-wrong", discogsMasterId: 999 }),
+    );
+    expect(bothWrong.either).toBe("false-id");
+    expect(bothWrong.falseIdAlongsideHit).toBe(false);
   });
 });
 
@@ -142,5 +167,20 @@ describe("summarise", () => {
     // the question was not asked.
     const summary = summarise([fixtures[2]], [scoreCase(fixtures[2], returned())]);
     expect(summary.mb.resolutionRate).toBeNaN();
+  });
+
+  test("tallies the false ids the coverage column masks", () => {
+    const scores = [
+      scoreCase(fixtures[0], returned({ musicbrainzReleaseGroupId: "rg-1", discogsMasterId: 999 })),
+      scoreCase(fixtures[1], returned({ musicbrainzReleaseGroupId: "rg-1" })),
+      scoreCase(fixtures[2], returned()),
+    ];
+    const summary = summarise(fixtures, scores);
+
+    // Both fixtures are hits for coverage; only the first one also wrote a
+    // wrong id, and that count belongs to the combined view alone.
+    expect(summary.either.hit).toBe(2);
+    expect(summary.either.falseIdAlongsideHit).toBe(1);
+    expect(summary.discogs.falseIdAlongsideHit).toBe(0);
   });
 });

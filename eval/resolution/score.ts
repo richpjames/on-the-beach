@@ -63,16 +63,28 @@ export interface CaseScore {
   discogs: ResolutionOutcome;
   /** Coverage across both databases — never a verdict on either one. */
   either: ResolutionOutcome;
+  /**
+   * A wrong id on one side while the other side hit.
+   *
+   * `either` reports coverage, so this scores as a hit — the record was found.
+   * The wrong id is stored alongside the right one all the same, so counting
+   * the case as a clean hit would be the sort of blend this harness exists to
+   * avoid. Tracked separately instead of silently dropped.
+   */
+  falseIdAlongsideHit: boolean;
 }
 
 /**
  * Combine the two databases into a coverage outcome.
  *
- * A hit anywhere is a hit: "found in Discogs" and "found in MusicBrainz" are
- * two separate facts and a Discogs-only result is not a lesser one, it is
- * simply where that record lives. A false id anywhere still counts against the
- * run even when the other database was right, because the wrong id is stored
- * either way.
+ * Coverage, not a verdict: this column says whether the record was found at
+ * all, and a hit is a hit whichever database answered — a Discogs-only result
+ * is not a lesser outcome, it is simply where that record lives. So a hit wins
+ * over a false id on the other side.
+ *
+ * That masking is the one thing this function could hide, so it is not hidden:
+ * `falseIdAlongsideHit` counts exactly those cases, and the report prints the
+ * count rather than letting them read as clean.
  */
 function combine(mb: ResolutionOutcome, discogs: ResolutionOutcome): ResolutionOutcome {
   if (mb === "hit" || discogs === "hit") return "hit";
@@ -92,7 +104,11 @@ export function scoreCase(fixture: EvalCase, returned: ReturnedIds): CaseScore {
     returned.discogsMasterId,
     returned.discogsReleaseId,
   );
-  return { id: fixture.id, mb, discogs, either: combine(mb, discogs) };
+  // Only a false id masked by a hit on the other side. A false id alongside a
+  // miss or an abstain already shows up as `false-id` in the Either column.
+  const falseIdAlongsideHit =
+    (mb === "false-id" && discogs === "hit") || (discogs === "false-id" && mb === "hit");
+  return { id: fixture.id, mb, discogs, either: combine(mb, discogs), falseIdAlongsideHit };
 }
 
 export interface OutcomeTally {
@@ -107,6 +123,11 @@ export interface OutcomeTally {
   resolutionRate: number;
   /** false-id / total. The number that must stay near zero. */
   falseIdRate: number;
+  /**
+   * Cases where a wrong id was returned alongside a hit on the other side, so
+   * the Either column calls them hits. Printed so the masking is visible.
+   */
+  falseIdAlongsideHit: number;
 }
 
 function emptyTally(): OutcomeTally {
@@ -119,6 +140,7 @@ function emptyTally(): OutcomeTally {
     total: 0,
     resolutionRate: Number.NaN,
     falseIdRate: Number.NaN,
+    falseIdAlongsideHit: 0,
   };
 }
 
@@ -156,6 +178,10 @@ export function summarise(fixtures: EvalCase[], scores: CaseScore[]): Summary {
       tally.total += 1;
       if (resolvable) tally.resolvable += 1;
     }
+
+    // Masking is a property of the pair, not of one database, so it lands on
+    // the combined tally only.
+    if (score.falseIdAlongsideHit) either.falseIdAlongsideHit += 1;
   }
 
   return { mb: finalise(mb), discogs: finalise(discogs), either: finalise(either) };
