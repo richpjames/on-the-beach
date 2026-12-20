@@ -6,7 +6,9 @@ import {
   fetchReleaseGroupIdForRelease,
   findSuggestedReleases,
   yearDistance,
+  type SuggestedRelease,
 } from "../adapters/musicbrainz/index";
+import { checkSuggestionLink } from "./release-link-check";
 import { getReleaseLengthPreference } from "./settings";
 import { enqueueEnrichment } from "./enrichment-queue";
 import { normalize } from "../domain/text";
@@ -36,6 +38,14 @@ import { normalize } from "../domain/text";
  * suggestible releases than this simply get what MusicBrainz has.
  */
 export const SUGGESTION_TARGET = 3;
+
+/**
+ * How many ranked candidates to ask MusicBrainz for per slot to fill. Every
+ * candidate must pass the listening-link gate before it is stored, and some
+ * records have nowhere to hear them — the pool is the headroom to walk past
+ * those and still fill the set.
+ */
+export const SUGGESTION_POOL_MULTIPLIER = 3;
 
 interface ItemSummary {
   id: number;
@@ -154,7 +164,8 @@ const inFlightByArtist = new Map<string, Promise<SuggestionFetchOutcome>>();
  * Look up extra releases by the item's artist on MusicBrainz and store them as
  * pending suggestions, topping the artist up to SUGGESTION_TARGET. Skips
  * artists that already have a full set and never re-suggests a release that is
- * already tracked or was previously suggested (accepted or dismissed).
+ * already tracked or was previously suggested (accepted or dismissed). Only
+ * releases with a listening link are stored — see ./release-link-check.ts.
  */
 export async function fetchAndStoreSuggestion(item: ItemSummary): Promise<SuggestionFetchOutcome> {
   const artistName = item.artist_name;
@@ -209,16 +220,44 @@ async function fetchAndStoreSuggestionLocked(
       trackedTitles.add(normalize(row.title));
     }
 
-    const suggestions = await findSuggestedReleases({
+    const candidates = await findSuggestedReleases({
       mbArtistId: item.musicbrainz_artist_id,
       artistName: item.artist_name,
       trackedTitles,
       sourceYear: item.year,
       lengthPreference: await getReleaseLengthPreference(),
-      limit: wanted,
+      limit: wanted * SUGGESTION_POOL_MULTIPLIER,
     });
 
+    if (candidates.length === 0) {
+      emptyLookupBackoff.set(backoffKey, Date.now() + EMPTY_LOOKUP_BACKOFF_MS);
+      return "no-candidates";
+    }
+
+    // A suggestion is offered unasked, so it must point somewhere the record
+    // can actually be heard — the provider of choice carries it, or
+    // MusicBrainz's external links do. Walk the ranking best-first and keep
+    // the first `wanted` that pass; a check that failed is not a refusal, and
+    // must not back the artist off as if nothing were suggestible.
+    const suggestions: SuggestedRelease[] = [];
+    let checkFailed = false;
+    for (const candidate of candidates) {
+      if (suggestions.length >= wanted) break;
+      const outcome = await checkSuggestionLink({
+        title: candidate.title,
+        artistName: item.artist_name,
+        musicbrainzReleaseId: candidate.musicbrainzReleaseId,
+        musicbrainzReleaseGroupId: candidate.musicbrainzReleaseGroupId,
+      });
+      if (outcome.kind === "found" || outcome.kind === "unchecked") {
+        suggestions.push(candidate);
+      } else if (outcome.kind === "failed") {
+        checkFailed = true;
+      }
+    }
+
     if (suggestions.length === 0) {
+      if (checkFailed) return "error";
       emptyLookupBackoff.set(backoffKey, Date.now() + EMPTY_LOOKUP_BACKOFF_MS);
       return "no-candidates";
     }
@@ -237,17 +276,21 @@ async function fetchAndStoreSuggestionLocked(
     );
 
     // An artist with fewer suggestible releases than we asked for would
-    // otherwise be re-looked-up on every sweep for the one slot MusicBrainz
-    // can never fill; the backoff makes that a daily retry instead.
-    if (suggestions.length < wanted) {
-      emptyLookupBackoff.set(backoffKey, Date.now() + EMPTY_LOOKUP_BACKOFF_MS);
-    } else {
-      emptyLookupBackoff.delete(backoffKey);
+    // otherwise be re-looked-up on every sweep for the slots nothing can
+    // fill; the backoff makes that a daily retry instead. A failed check
+    // leaves the backoff alone — the next sweep retries while it's fresh.
+    if (!checkFailed) {
+      if (suggestions.length < wanted) {
+        emptyLookupBackoff.set(backoffKey, Date.now() + EMPTY_LOOKUP_BACKOFF_MS);
+      } else {
+        emptyLookupBackoff.delete(backoffKey);
+      }
     }
     console.info("[suggestions] stored suggestions", {
       artist: item.artist_name,
       titles: suggestions.map((suggestion) => suggestion.title),
       sourceItemId: item.id,
+      candidates: candidates.length,
     });
     return "stored";
   } catch (err) {
@@ -330,7 +373,12 @@ export async function ensureSuggestionsForItemNow(
   return findPendingSuggestionsForItem(itemId);
 }
 
-/** MusicBrainz allows ~1 request/second; each artist lookup makes up to two. */
+/**
+ * Breathing room between artists on top of the shared MB request gate, which
+ * paces every outbound request (~1/second) — an artist lookup now browses
+ * several pages and link-checks its candidates, so the gate does the real
+ * rate-limit work and this only keeps the sweep from monopolising it.
+ */
 function sweepThrottleMs(): number {
   const fromEnv = Number(process.env.OTB_SUGGESTION_SWEEP_THROTTLE_MS);
   return Number.isFinite(fromEnv) && fromEnv >= 0 ? fromEnv : 2_500;

@@ -128,12 +128,14 @@ export interface SuggestedRelease {
 interface MbReleaseGroupStub {
   id?: unknown;
   "primary-type"?: unknown;
+  "secondary-types"?: unknown;
 }
 
 interface MbArtistRelease {
   id?: unknown;
   title?: unknown;
   date?: unknown;
+  status?: unknown;
   "primary-type"?: unknown;
   "release-group"?: MbReleaseGroupStub;
   media?: unknown;
@@ -212,33 +214,56 @@ async function fetchArtistMbid(artistName: string): Promise<string | null> {
   return typeof first?.id === "string" ? first.id : null;
 }
 
+const ARTIST_RELEASE_PAGE_SIZE = 100;
+// Even the most prolific artists stay well short of 1,000 pressings; the cap
+// stops a malformed response from looping the lookup forever.
+const ARTIST_RELEASE_MAX_PAGES = 10;
+
 async function fetchArtistReleases(mbid: string): Promise<MbArtistRelease[]> {
-  // `media` rides along so each release carries its track counts — the
-  // release-length preference needs them to rank candidates. `release-groups`
-  // nests each release's group inside it, which carries the group MBID (for
-  // Cover Art Archive lookups) and the real `primary-type` — releases have no
-  // primary type of their own, so without it every suggestion read as "album".
-  const params = new URLSearchParams({ inc: "releases+media+release-groups", fmt: "json" });
-  const url = `${MB_API_BASE}/artist/${mbid}?${params}`;
-  const response = await mbFetch(url);
-  if (!response.ok) {
-    throw new MusicBrainzHttpError(
-      response.status,
-      `MusicBrainz artist lookup returned ${response.status} for ${mbid}`,
-    );
+  // A release *browse*, not an artist lookup: the lookup returns only the
+  // first 25 releases and files the release groups in a separate top-level
+  // array, leaving each release without its group — every suggestion then
+  // read as an "album" with no group MBID. The browse nests each release's
+  // group (the group MBID for Cover Art Archive, and the real `primary-type`
+  // — releases have none of their own) and `media` rides along so each
+  // release carries its track counts for the release-length preference.
+  const releases: MbArtistRelease[] = [];
+
+  for (let page = 0; page < ARTIST_RELEASE_MAX_PAGES; page += 1) {
+    const params = new URLSearchParams({
+      artist: mbid,
+      limit: String(ARTIST_RELEASE_PAGE_SIZE),
+      offset: String(page * ARTIST_RELEASE_PAGE_SIZE),
+      inc: "media+release-groups",
+      fmt: "json",
+    });
+    const response = await mbFetch(`${MB_API_BASE}/release?${params}`);
+    if (!response.ok) {
+      throw new MusicBrainzHttpError(
+        response.status,
+        `MusicBrainz release browse returned ${response.status} for ${mbid}`,
+      );
+    }
+    const data = (await response.json()) as MbArtistReleasesResponse;
+    const raw = Array.isArray(data.releases) ? (data.releases as MbArtistRelease[]) : [];
+    releases.push(...raw);
+    if (raw.length < ARTIST_RELEASE_PAGE_SIZE) break;
   }
-  const data = (await response.json()) as MbArtistReleasesResponse;
-  return Array.isArray(data.releases) ? (data.releases as MbArtistRelease[]) : [];
+
+  return releases;
 }
 
 /**
  * Find up to `limit` releases by the artist whose titles neither match nor are
- * close to anything in `trackedTitles`. Candidates are ranked by year first —
- * closest to `sourceYear`, or most recent when null — because a suggestion
- * made off the back of a listen should come from the same period of the
- * artist's work as the record that prompted it. Release length under
- * `lengthPreference` (albums before EPs before singles by default, reversed
- * for "shorter") breaks ties between releases that are equally close. The
+ * close to anything in `trackedTitles`. Only Official pressings are considered
+ * — promos and bootlegs rarely have anywhere to hear them. Candidates are
+ * ranked by year first — closest to `sourceYear`, or most recent when null —
+ * because a suggestion made off the back of a listen should come from the same
+ * period of the artist's work as the record that prompted it. Release length
+ * under `lengthPreference` (albums before EPs before singles by default,
+ * reversed for "shorter") breaks ties between releases that are equally close.
+ * Under "longer", singles are dropped outright unless nothing else remains —
+ * they share the source record's year too often to leave to a tie-break. The
  * picks are distinct records, not editions of one — see the dedupe below.
  *
  * Returns an empty array when the artist can't be found or has no untracked
@@ -274,6 +299,11 @@ export async function findSuggestedReleases(opts: {
   const releases = await fetchArtistReleases(mbid);
   const candidates = releases.filter((r) => {
     if (typeof r.title !== "string" || !r.title) return false;
+    // A promo or bootleg is rarely on any streaming service — suggesting one
+    // sends the user looking for a record they can't hear. Releases MB gives
+    // no status for are kept; absence of data is not a verdict.
+    const status = typeof r.status === "string" ? r.status.toLowerCase() : null;
+    if (status !== null && status !== "official") return false;
     // Exact match on the normalized set first (cheap), then the fuzzy pass so
     // "Amber (Deluxe Edition)" doesn't slip past a library that has "Amber".
     if (trackedTitles.has(r.title.toLowerCase().trim())) return false;
@@ -290,20 +320,35 @@ export async function findSuggestedReleases(opts: {
     return [];
   }
 
-  const ranked = candidates.map((r) => {
+  let ranked = candidates.map((r) => {
     const group = r["release-group"];
     // The group's primary type is the authoritative one; the release-level
     // field is only ever present in hand-written fixtures.
     const primaryType = group?.["primary-type"] ?? r["primary-type"];
+    const secondaryTypes = Array.isArray(group?.["secondary-types"])
+      ? group["secondary-types"].filter((type): type is string => typeof type === "string")
+      : [];
     return {
       title: r.title as string,
       year: parseYear(r.date),
       trackCount: parseTrackCount(r.media),
       musicbrainzReleaseId: typeof r.id === "string" ? r.id : null,
       musicbrainzReleaseGroupId: typeof group?.id === "string" ? group.id : null,
-      itemType: typeof primaryType === "string" ? primaryType.toLowerCase() : "album",
+      itemType: itemTypeForReleaseGroup(
+        typeof primaryType === "string" ? primaryType : null,
+        secondaryTypes,
+      ),
     };
   });
+
+  // Singles crowd out albums: a single is far more likely to share the source
+  // record's year than another album is, and year leads the ranking — so left
+  // in, they take every slot. Under "longer" they are dropped unless the
+  // artist has nothing else to suggest; under "shorter" they are the point.
+  if (lengthPreference === "longer") {
+    const withoutSingles = ranked.filter((r) => r.itemType !== "single");
+    if (withoutSingles.length > 0) ranked = withoutSingles;
+  }
 
   const byYear = (a: { year: number | null }, b: { year: number | null }): number => {
     if (sourceYear === null) {

@@ -328,7 +328,7 @@ describe("findSuggestedReleases", () => {
     expect(result?.title).toBe("Tri Repetae");
   });
 
-  test("requests media and release groups with the artist's releases", async () => {
+  test("browses the artist's releases with media and release groups", async () => {
     const fetchSpy = spyOn(globalThis, "fetch").mockResolvedValueOnce(
       makeMbArtistReleasesResponse([]),
     );
@@ -340,8 +340,186 @@ describe("findSuggestedReleases", () => {
       sourceYear: 1995,
     });
 
+    // A release browse, not an artist lookup: the lookup caps at 25 releases
+    // and nests no release-group, so every suggestion read as an album.
     const [url] = fetchSpy.mock.calls[0] as [string, RequestInit];
-    expect(url).toContain("inc=releases%2Bmedia%2Brelease-groups");
+    expect(url).toContain("/release?");
+    expect(url).toContain("artist=artist-uuid");
+    expect(url).toContain("inc=media%2Brelease-groups");
+    expect(url).toContain("limit=100");
+  });
+
+  test("pages through a discography larger than one browse page", async () => {
+    const firstPage = Array.from({ length: 100 }, (_, i) => ({
+      id: `r${i}`,
+      title: `Early Record ${i}`,
+      date: "1990",
+      "release-group": { id: `rg${i}`, "primary-type": "Album" },
+    }));
+    const fetchSpy = spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(makeMbArtistReleasesResponse(firstPage))
+      .mockResolvedValueOnce(
+        makeMbArtistReleasesResponse([
+          {
+            id: "r-late",
+            title: "Late Album",
+            date: "2020",
+            "release-group": { id: "rg-late", "primary-type": "Album" },
+          },
+        ]),
+      );
+
+    const result = await findSuggestedRelease({
+      mbArtistId: "artist-uuid",
+      artistName: "Prolific Artist",
+      trackedTitles: new Set(),
+      sourceYear: 2020,
+    });
+
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    const [secondUrl] = fetchSpy.mock.calls[1] as [string, RequestInit];
+    expect(secondUrl).toContain("offset=100");
+    expect(result?.title).toBe("Late Album");
+  });
+
+  test("stops paging at the cap even when every page comes back full", async () => {
+    const fullPage = Array.from({ length: 100 }, (_, i) => ({
+      id: `r${i}`,
+      title: `Record ${i}`,
+      date: "1990",
+    }));
+    // A fresh Response per call — a body can only be read once.
+    const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(async () =>
+      makeMbArtistReleasesResponse(fullPage),
+    );
+
+    await findSuggestedRelease({
+      mbArtistId: "artist-uuid",
+      artistName: "Endless Artist",
+      trackedTitles: new Set(),
+      sourceYear: 1990,
+    });
+
+    expect(fetchSpy).toHaveBeenCalledTimes(10);
+  });
+
+  test("excludes promos and bootlegs — they have nowhere to hear them", async () => {
+    spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      makeMbArtistReleasesResponse([
+        { id: "r1", title: "Promo Only", date: "1995", status: "Promotion" },
+        { id: "r2", title: "Bootleg Only", date: "1995", status: "Bootleg" },
+        { id: "r3", title: "Official Record", date: "1995", status: "Official" },
+      ]),
+    );
+
+    const result = await findSuggestedRelease({
+      mbArtistId: "artist-uuid",
+      artistName: "Autechre",
+      trackedTitles: new Set(),
+      sourceYear: 1995,
+    });
+
+    expect(result?.title).toBe("Official Record");
+  });
+
+  test("keeps releases MusicBrainz gives no status for", async () => {
+    spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      makeMbArtistReleasesResponse([{ id: "r1", title: "Status Unknown", date: "1995" }]),
+    );
+
+    const result = await findSuggestedRelease({
+      mbArtistId: "artist-uuid",
+      artistName: "Autechre",
+      trackedTitles: new Set(),
+      sourceYear: 1995,
+    });
+
+    expect(result?.title).toBe("Status Unknown");
+  });
+
+  test("drops singles under the longer preference even when they share the source year", async () => {
+    spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      makeMbArtistReleasesResponse([
+        {
+          id: "r1",
+          title: "Same Year Single",
+          date: "1995",
+          "release-group": { id: "rg1", "primary-type": "Single" },
+          media: [{ "track-count": 2 }],
+        },
+        {
+          id: "r2",
+          title: "Later Album",
+          date: "1997",
+          "release-group": { id: "rg2", "primary-type": "Album" },
+          media: [{ "track-count": 9 }],
+        },
+      ]),
+    );
+
+    const result = await findSuggestedRelease({
+      mbArtistId: "artist-uuid",
+      artistName: "Autechre",
+      trackedTitles: new Set(),
+      sourceYear: 1995,
+    });
+
+    // Year proximity used to hand every slot to the single; the album wins
+    // now the single is out of the running.
+    expect(result?.title).toBe("Later Album");
+  });
+
+  test("falls back to singles when the artist has nothing else", async () => {
+    spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      makeMbArtistReleasesResponse([
+        {
+          id: "r1",
+          title: "Only Single",
+          date: "1995",
+          "release-group": { id: "rg1", "primary-type": "Single" },
+        },
+      ]),
+    );
+
+    const result = await findSuggestedRelease({
+      mbArtistId: "artist-uuid",
+      artistName: "One Single Band",
+      trackedTitles: new Set(),
+      sourceYear: 1995,
+    });
+
+    expect(result?.title).toBe("Only Single");
+  });
+
+  test("keeps singles in the running under the shorter preference", async () => {
+    spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      makeMbArtistReleasesResponse([
+        {
+          id: "r1",
+          title: "Same Year Single",
+          date: "1995",
+          "release-group": { id: "rg1", "primary-type": "Single" },
+          media: [{ "track-count": 2 }],
+        },
+        {
+          id: "r2",
+          title: "Later Album",
+          date: "1997",
+          "release-group": { id: "rg2", "primary-type": "Album" },
+          media: [{ "track-count": 9 }],
+        },
+      ]),
+    );
+
+    const result = await findSuggestedRelease({
+      mbArtistId: "artist-uuid",
+      artistName: "Autechre",
+      trackedTitles: new Set(),
+      sourceYear: 1995,
+      lengthPreference: "shorter",
+    });
+
+    expect(result?.title).toBe("Same Year Single");
   });
 
   test("carries the release group's MBID so artwork can be looked up at group level", async () => {

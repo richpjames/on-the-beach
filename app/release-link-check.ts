@@ -1,4 +1,8 @@
-import { fetchReleaseGroupUrlRelations, type MbUrlRelation } from "../adapters/musicbrainz/index";
+import {
+  fetchReleaseGroupUrlRelations,
+  fetchReleaseUrlRelations,
+  type MbUrlRelation,
+} from "../adapters/musicbrainz/index";
 import {
   LOOKUP_SERVICE_CONFIG,
   saveArtwork,
@@ -10,7 +14,7 @@ import type { ServiceSearchResult } from "../ports/service-search";
 import { parseUrl } from "../adapters/registry";
 
 // ---------------------------------------------------------------------------
-// The New Releases link gate
+// The link gates: New Releases alerts, and "you might also like" suggestions
 //
 // A release alert is a row in a database, not a record you can play. Accepting
 // one used to file an item whatever the outcome, and the queue's long tail —
@@ -183,6 +187,151 @@ export async function checkReleaseLink(
 
   if (providerError !== null) return { kind: "failed", message: providerError };
   return { kind: "none", service, providerSearched };
+}
+
+// ---------------------------------------------------------------------------
+// Listenable links
+//
+// The alert gate above accepts ANY external link as evidence a record exists.
+// A suggestion is held to a stricter standard: it is offered unasked, so it
+// must point somewhere the record can actually be heard — a streaming or free
+// download relation, or a site you can play it on. A Discogs entry or a
+// Wikipedia page says the record exists, not that you can listen to it.
+// ---------------------------------------------------------------------------
+
+/** Relationship types that mean "you can hear it here". */
+export const LISTENABLE_RELATION_TYPES = new Set([
+  "streaming",
+  "free streaming",
+  "download for free",
+]);
+
+export const LINK_LABELS: ReadonlyArray<{ host: string; label: string; listenable: boolean }> = [
+  { host: "bandcamp.com", label: "Bandcamp", listenable: true },
+  { host: "music.apple.com", label: "Apple Music", listenable: true },
+  { host: "open.spotify.com", label: "Spotify", listenable: true },
+  { host: "soundcloud.com", label: "SoundCloud", listenable: true },
+  { host: "youtube.com", label: "YouTube", listenable: true },
+  { host: "youtu.be", label: "YouTube", listenable: true },
+  { host: "tidal.com", label: "Tidal", listenable: true },
+  { host: "deezer.com", label: "Deezer", listenable: true },
+  { host: "qobuz.com", label: "Qobuz", listenable: true },
+  { host: "mixcloud.com", label: "Mixcloud", listenable: true },
+  { host: "discogs.com", label: "Discogs", listenable: false },
+  { host: "wikidata.org", label: "Wikidata", listenable: false },
+  { host: "wikipedia.org", label: "Wikipedia", listenable: false },
+  { host: "rateyourmusic.com", label: "RateYourMusic", listenable: false },
+];
+
+/**
+ * Whether a url relation points somewhere the record can be heard. The
+ * relationship type is the authority — MB marks a Bandcamp page that is
+ * download-only as such — and the host table only fills its silence.
+ */
+export function isListenableRelation(relation: MbUrlRelation): boolean {
+  let hostname: string;
+  try {
+    hostname = new URL(relation.url).hostname.toLowerCase();
+  } catch {
+    // MB's url relations are editor-entered; an unparseable one is not a link.
+    return false;
+  }
+  const known = LINK_LABELS.find(
+    (entry) => hostname === entry.host || hostname.endsWith(`.${entry.host}`),
+  );
+  return relation.type
+    ? LISTENABLE_RELATION_TYPES.has(relation.type)
+    : (known?.listenable ?? false);
+}
+
+// ---------------------------------------------------------------------------
+// The suggestion link gate
+//
+// "You might also like" used to store whatever MusicBrainz listed, and the
+// prompt kept offering records with nowhere to hear them. A suggestion now
+// has to bring the same evidence an accepted alert does — the provider of
+// choice carries it, or MusicBrainz's external links point somewhere — with
+// one difference: only a LISTENABLE link counts. A failed check is not an
+// absence here either; the caller retries rather than refusing the record.
+// ---------------------------------------------------------------------------
+
+export interface SuggestionLinkQuery {
+  title: string;
+  artistName: string;
+  musicbrainzReleaseId: string | null;
+  musicbrainzReleaseGroupId: string | null;
+}
+
+export type SuggestionLinkOutcome =
+  | { kind: "found"; url: string; foundBy: string }
+  | { kind: "none" }
+  /** External lookups are switched off (tests, offline installs) — nothing was asked. */
+  | { kind: "unchecked" }
+  | { kind: "failed"; message: string };
+
+export interface SuggestionLinkDeps {
+  getService: () => Promise<LookupService>;
+  searchService: SearchServiceFn;
+  fetchReleaseLinks: (releaseId: string) => Promise<MbUrlRelation[]>;
+  fetchGroupLinks: (releaseGroupId: string) => Promise<MbUrlRelation[]>;
+}
+
+export const defaultSuggestionLinkDeps: SuggestionLinkDeps = {
+  getService: getLookupService,
+  searchService: (title, artist, service) => LOOKUP_SERVICE_CONFIG[service].search(title, artist),
+  fetchReleaseLinks: fetchReleaseUrlRelations,
+  fetchGroupLinks: fetchReleaseGroupUrlRelations,
+};
+
+/**
+ * Does this suggested release have a link somewhere it can be heard? The
+ * provider of choice is asked first — its answer is a link on the service the
+ * user actually listens on. MusicBrainz's url relations are the fallback, the
+ * release's before the group's (streaming links usually hang off the release),
+ * and only listenable ones count. Never throws; a check that could not
+ * complete comes back `failed`, never `none`.
+ */
+export async function checkSuggestionLink(
+  query: SuggestionLinkQuery,
+  deps: SuggestionLinkDeps = defaultSuggestionLinkDeps,
+): Promise<SuggestionLinkOutcome> {
+  if (process.env.OTB_DISABLE_EXTERNAL_LOOKUPS) return { kind: "unchecked" };
+
+  const service = await deps.getService();
+  const cfg = LOOKUP_SERVICE_CONFIG[service];
+
+  let providerError: string | null = null;
+  try {
+    const hit = await deps.searchService(query.title, query.artistName, service);
+    if (hit) return { kind: "found", url: hit.url, foundBy: cfg.displayName };
+  } catch (error) {
+    // A provider that refused the request has said nothing about the record.
+    providerError = messageOf(error);
+  }
+
+  let mbError: string | null = null;
+  const sources: Array<[string | null, (id: string) => Promise<MbUrlRelation[]>]> = [
+    [query.musicbrainzReleaseId, deps.fetchReleaseLinks],
+    [query.musicbrainzReleaseGroupId, deps.fetchGroupLinks],
+  ];
+  for (const [id, fetchLinks] of sources) {
+    if (!id) continue;
+    let relations: MbUrlRelation[];
+    try {
+      relations = await fetchLinks(id);
+    } catch (error) {
+      // Keep going — the other entity may still answer — but remember that
+      // half the question went unanswered.
+      mbError = messageOf(error);
+      continue;
+    }
+    const picked = pickExternalLink(relations.filter(isListenableRelation));
+    if (picked) return { kind: "found", url: picked.url, foundBy: "MusicBrainz" };
+  }
+
+  if (mbError !== null) return { kind: "failed", message: mbError };
+  if (providerError !== null) return { kind: "failed", message: providerError };
+  return { kind: "none" };
 }
 
 /**
