@@ -9,7 +9,7 @@ This section is a compact map of the implemented codebase. It complements the de
 - `frontend/` covers the SPA shell, XState-driven UI flows, and retro presentation rules.
 - `data/` covers the SQLite schema, Drizzle migrations, and persisted ordering rules.
 - `integrations/` covers email ingest, metadata scraping, image scanning, and MusicBrainz lookups.
-- `quality/` covers unit tests, Playwright coverage, and the vision evaluation harness.
+- `quality/` covers unit tests, Playwright coverage, and the vision and resolution evaluation harnesses.
 
 ## Reading order
 
