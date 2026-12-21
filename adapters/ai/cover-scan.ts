@@ -34,6 +34,7 @@ export async function extractReleaseInfoFromWebContext(
       "scan",
       `${WEB_CONTEXT_PROMPT}\n\nWeb context:\n${webContext}`,
       base64Image,
+      { operationName: "scan-cover-with-web-context" },
     );
     if (!textContent) {
       console.error("[vision] web context pass returned no text content");
@@ -55,7 +56,9 @@ export async function extractReleaseInfo(base64Image: string): Promise<ScanResul
   }
 
   try {
-    const textContent = await completeJsonPrompt("scan", SCAN_PROMPT, base64Image);
+    const textContent = await completeJsonPrompt("scan", SCAN_PROMPT, base64Image, {
+      operationName: "scan-cover",
+    });
     if (!textContent) {
       console.error("[vision] scan returned no text content");
       return null;

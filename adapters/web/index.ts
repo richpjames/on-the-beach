@@ -25,6 +25,7 @@ import {
 } from "./link-extractor";
 import { extractRoundup, fetchRoundupHtml, listicleMetadata } from "./roundup-extractor";
 import { containsMixcloudPlayer, extractMixcloudEmbedUrl } from "../mixcloud";
+import { withAiTrace } from "../ai/telemetry";
 
 export class UnsupportedMusicLinkError extends Error {
   constructor(message: string) {
@@ -227,83 +228,94 @@ export async function scrapeUnknownWebPage(
   // shorter metadata budget must not cut the fetch off before the list.
   _timeoutMs: number,
 ): Promise<ScrapedMetadata | null> {
-  const html = await fetchRoundupHtml(url);
-  if (html === null) return null;
+  return withAiTrace(
+    {
+      name: "extract-release-from-web-page",
+      input: { url },
+      metadata: { feature: "link" },
+      tags: ["ai", "link"],
+      getOutput: (result) => result,
+    },
+    async () => {
+      const html = await fetchRoundupHtml(url);
+      if (html === null) return null;
 
-  const og = parseOgTags(html);
-  const mixcloudUrl = extractMixcloudEmbedUrl(html);
-  try {
-    const signal = detectMusicRelatedHtml(html, { url, og });
-    // A widget player on the page is proof it is about music; a page that
-    // merely mentions one Mixcloud show link in passing is not.
-    if (!signal.isMusicRelated && !containsMixcloudPlayer(html)) {
-      throw new UnsupportedMusicLinkError("Link does not appear to be music-related");
-    }
+      const og = parseOgTags(html);
+      const mixcloudUrl = extractMixcloudEmbedUrl(html);
+      try {
+        const signal = detectMusicRelatedHtml(html, { url, og });
+        // A widget player on the page is proof it is about music; a page that
+        // merely mentions one Mixcloud show link in passing is not.
+        if (!signal.isMusicRelated && !containsMixcloudPlayer(html)) {
+          throw new UnsupportedMusicLinkError("Link does not appear to be music-related");
+        }
 
-    const roundup = await extractRoundup(html, url);
-    if (roundup.listicle) {
-      const result = listicleMetadata(roundup.entries, og, url);
-      if (mixcloudUrl) {
-        result.embedMetadata = { mixcloud_url: mixcloudUrl };
+        const roundup = await extractRoundup(html, url);
+        if (roundup.listicle) {
+          const result = listicleMetadata(roundup.entries, og, url);
+          if (mixcloudUrl) {
+            result.embedMetadata = { mixcloud_url: mixcloudUrl };
+          }
+          return result;
+        }
+
+        let releases: ExtractedReleaseCandidate[] = [];
+        let failure: LinkExtractionFailure | undefined;
+        // An embed-only page skips the LLM: the player already says what it is.
+        if (signal.isMusicRelated) {
+          const extraction = await extractReleaseCandidatesFromWebText(
+            url,
+            buildUnknownPageSnippet(url, html),
+          );
+          releases = extraction.releases;
+          failure = extraction.failure;
+        }
+
+        if (releases.length === 0) {
+          const fallback = ogFallbackCandidate(og);
+          if (!fallback) {
+            // An embed-only page never ran the extraction: the player found the
+            // show, so say what's actually missing — a title to name it with.
+            throw new UnsupportedMusicLinkError(
+              signal.isMusicRelated
+                ? extractionFailureMessage(failure)
+                : "This page only carries a Mixcloud player and has no title to name the show",
+            );
+          }
+          releases = [fallback];
+        }
+
+        // A page naming one release is that release's page — its own URL is the right
+        // link. A page naming several is a listing, and links to each of them: give
+        // every release the page that is actually about it where the page said so.
+        const withLinks =
+          releases.length > 1 ? matchReleaseUrls(releases, extractPageLinks(html, url)) : releases;
+
+        const primary = withLinks[0];
+        const result: ScrapedMetadata = {
+          potentialArtist: primary?.artist,
+          potentialTitle: primary?.title,
+          itemType: primary?.itemType,
+          imageUrl: og.ogImage,
+          pageTitle: og.ogTitle || og.title,
+          siteName: og.ogSiteName,
+          releases: withLinks,
+        };
+        if (mixcloudUrl) {
+          result.embedMetadata = { mixcloud_url: mixcloudUrl };
+        }
+        return result;
+      } catch (err) {
+        if (err instanceof UnsupportedMusicLinkError) {
+          throw err;
+        }
+        // Anything unexpected (a failed fetch mid-parse, an extraction hiccup)
+        // reads as "no metadata" rather than an error — same as a source whose
+        // page simply didn't answer.
+        return null;
       }
-      return result;
-    }
-
-    let releases: ExtractedReleaseCandidate[] = [];
-    let failure: LinkExtractionFailure | undefined;
-    // An embed-only page skips the LLM: the player already says what it is.
-    if (signal.isMusicRelated) {
-      const extraction = await extractReleaseCandidatesFromWebText(
-        url,
-        buildUnknownPageSnippet(url, html),
-      );
-      releases = extraction.releases;
-      failure = extraction.failure;
-    }
-
-    if (releases.length === 0) {
-      const fallback = ogFallbackCandidate(og);
-      if (!fallback) {
-        // An embed-only page never ran the extraction: the player found the
-        // show, so say what's actually missing — a title to name it with.
-        throw new UnsupportedMusicLinkError(
-          signal.isMusicRelated
-            ? extractionFailureMessage(failure)
-            : "This page only carries a Mixcloud player and has no title to name the show",
-        );
-      }
-      releases = [fallback];
-    }
-
-    // A page naming one release is that release's page — its own URL is the right
-    // link. A page naming several is a listing, and links to each of them: give
-    // every release the page that is actually about it where the page said so.
-    const withLinks =
-      releases.length > 1 ? matchReleaseUrls(releases, extractPageLinks(html, url)) : releases;
-
-    const primary = withLinks[0];
-    const result: ScrapedMetadata = {
-      potentialArtist: primary?.artist,
-      potentialTitle: primary?.title,
-      itemType: primary?.itemType,
-      imageUrl: og.ogImage,
-      pageTitle: og.ogTitle || og.title,
-      siteName: og.ogSiteName,
-      releases: withLinks,
-    };
-    if (mixcloudUrl) {
-      result.embedMetadata = { mixcloud_url: mixcloudUrl };
-    }
-    return result;
-  } catch (err) {
-    if (err instanceof UnsupportedMusicLinkError) {
-      throw err;
-    }
-    // Anything unexpected (a failed fetch mid-parse, an extraction hiccup)
-    // reads as "no metadata" rather than an error — same as a source whose
-    // page simply didn't answer.
-    return null;
-  }
+    },
+  );
 }
 
 /**

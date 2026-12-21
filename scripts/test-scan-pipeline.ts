@@ -3,7 +3,11 @@
 // Usage: AI_API_KEY=... GOOGLE_VISION_API_KEY=... bun run scripts/test-scan-pipeline.ts <image.jpg>
 
 import { readFileSync } from "node:fs";
-import { extractReleaseInfo, extractReleaseInfoFromWebContext } from "../adapters/ai/index";
+import {
+  extractReleaseInfo,
+  extractReleaseInfoFromWebContext,
+  shutdownAiTelemetry,
+} from "../adapters/ai/index";
 import { getWebContext } from "../adapters/google-vision/index";
 import { createScanEnricher } from "../app/scan-enricher";
 import { resolveRelease } from "../app/release-resolver";
@@ -41,3 +45,6 @@ const enrich = createScanEnricher(
 );
 const result = await enrich(base64);
 console.log(result);
+
+// Flush any Langfuse traces before the script exits.
+await shutdownAiTelemetry();

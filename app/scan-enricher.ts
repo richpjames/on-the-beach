@@ -1,4 +1,5 @@
 import type { ScanResult } from "../domain/types";
+import { withAiTrace } from "../adapters/ai/telemetry";
 import type { ReleaseQuery, ResolutionOutcome } from "./release-resolver";
 
 const CONFIDENCE_THRESHOLD = 0.8;
@@ -53,24 +54,35 @@ export function createScanEnricher(
   extractWithContext: ExtractWithContextFn,
 ): (base64Image: string) => Promise<ScanResult | null> {
   return async (base64Image: string): Promise<ScanResult | null> => {
-    const firstPass = await extract(base64Image);
-    if (!firstPass) return null;
+    return withAiTrace(
+      {
+        name: "scan-release-cover",
+        input: { coverImage: `data:image/jpeg;base64,${base64Image}` },
+        metadata: { feature: "scan" },
+        tags: ["ai", "scan"],
+        getOutput: (result) => result,
+      },
+      async () => {
+        const firstPass = await extract(base64Image);
+        if (!firstPass) return null;
 
-    if (
-      firstPass.artistConfidence >= CONFIDENCE_THRESHOLD &&
-      firstPass.titleConfidence >= CONFIDENCE_THRESHOLD
-    ) {
-      return enrichWithResolution(firstPass, resolve);
-    }
+        if (
+          firstPass.artistConfidence >= CONFIDENCE_THRESHOLD &&
+          firstPass.titleConfidence >= CONFIDENCE_THRESHOLD
+        ) {
+          return enrichWithResolution(firstPass, resolve);
+        }
 
-    const webContext = await getWebContext(base64Image);
-    if (!webContext) {
-      return enrichWithResolution(firstPass, resolve);
-    }
+        const webContext = await getWebContext(base64Image);
+        if (!webContext) {
+          return enrichWithResolution(firstPass, resolve);
+        }
 
-    const secondPass = await extractWithContext(base64Image, webContext);
-    const result = secondPass ?? firstPass;
+        const secondPass = await extractWithContext(base64Image, webContext);
+        const result = secondPass ?? firstPass;
 
-    return enrichWithResolution(result, resolve);
+        return enrichWithResolution(result, resolve);
+      },
+    );
   };
 }
