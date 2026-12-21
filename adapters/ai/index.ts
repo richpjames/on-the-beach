@@ -9,3 +9,4 @@
 export { extractReleaseInfo, extractReleaseInfoFromWebContext } from "./cover-scan";
 export { completeJsonPrompt } from "./complete";
 export { isAiConfigured } from "./config";
+export { flushAiTelemetry, shutdownAiTelemetry } from "./telemetry";

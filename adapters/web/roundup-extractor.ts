@@ -464,6 +464,8 @@ async function recoverEntry(blockText: string, pageUrl: string): Promise<Roundup
     const text = await completeJsonPrompt(
       "link",
       `${ROUNDUP_ENTRY_PROMPT}\n\nURL: ${pageUrl}\n\nEntry:\n${snippet}`,
+      undefined,
+      { operationName: "extract-release-from-roundup-entry" },
     );
     if (!text) return null;
     const parsed = parseLlmEntry(text);

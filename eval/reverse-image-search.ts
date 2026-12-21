@@ -4,6 +4,7 @@ import {
   extractReleaseInfo,
   extractReleaseInfoFromWebContext,
   isAiConfigured,
+  shutdownAiTelemetry,
 } from "../adapters/ai/index";
 import { getWebContext } from "../adapters/google-vision/index";
 import { scoreResult } from "./scoring";
@@ -232,7 +233,11 @@ async function main() {
   console.log(`Results written to: ${outputPath}`);
 }
 
-main().catch((err) => {
+try {
+  await main();
+} catch (err) {
   console.error("Fatal error:", err);
-  process.exit(1);
-});
+  process.exitCode = 1;
+} finally {
+  await shutdownAiTelemetry();
+}

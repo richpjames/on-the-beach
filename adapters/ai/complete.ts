@@ -1,6 +1,17 @@
 import { generateText, type UserContent } from "ai";
-import type { AiFeature } from "./config";
+import { getAiModel, getAiProvider, type AiFeature } from "./config";
 import { resolveAiModel } from "./model";
+import { withAiTrace } from "./telemetry";
+
+export interface CompleteJsonPromptOptions {
+  /** Stable action name for the trace observation; defaults per feature. */
+  operationName?: string;
+}
+
+const DEFAULT_OPERATION_NAMES: Record<AiFeature, string> = {
+  scan: "scan-cover",
+  link: "extract-release-from-page-text",
+};
 
 /**
  * The one seam the AI features call: a prompt — and optionally a cover image —
@@ -16,6 +27,7 @@ export async function completeJsonPrompt(
   feature: AiFeature,
   prompt: string,
   imageBase64?: string,
+  options: CompleteJsonPromptOptions = {},
 ): Promise<string | null> {
   const content: UserContent = [];
   if (imageBase64) {
@@ -26,15 +38,40 @@ export async function completeJsonPrompt(
   }
   content.push({ type: "text", text: prompt });
 
-  const result = await generateText({
-    model: resolveAiModel(feature),
-    temperature: 0,
-    // No retries: a failed call degrades gracefully at the caller, and
-    // retrying here would double the wait on an already slow scan.
-    maxRetries: 0,
-    messages: [{ role: "user", content }],
-  });
+  const operationName = options.operationName ?? DEFAULT_OPERATION_NAMES[feature];
+  const provider = getAiProvider();
+  const model = getAiModel(feature);
+  const metadata = { feature, provider, model };
 
-  const text = result.text.trim();
-  return text.length > 0 ? text : null;
+  return withAiTrace(
+    {
+      name: operationName,
+      input: [{ role: "user", content }],
+      metadata,
+      tags: ["ai", feature],
+      getOutput: (text) => text,
+    },
+    async () => {
+      const result = await generateText({
+        model: resolveAiModel(feature),
+        temperature: 0,
+        // No retries: a failed call degrades gracefully at the caller, and
+        // retrying here would double the wait on an already slow scan.
+        maxRetries: 0,
+        messages: [{ role: "user", content }],
+        runtimeContext: metadata,
+        telemetry: {
+          functionId: operationName,
+          includeRuntimeContext: {
+            feature: true,
+            provider: true,
+            model: true,
+          },
+        },
+      });
+
+      const text = result.text.trim();
+      return text.length > 0 ? text : null;
+    },
+  );
 }

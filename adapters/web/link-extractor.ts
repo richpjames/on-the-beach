@@ -283,6 +283,8 @@ export async function extractReleaseCandidatesFromWebText(
     const textContent = await completeJsonPrompt(
       "link",
       `${WEB_RELEASE_PROMPT}\n\nURL: ${url}\n\nSnippet:\n${snippet}`,
+      undefined,
+      { operationName: "extract-release-from-page-text" },
     );
     if (!textContent) {
       console.error("[scraper] link extraction returned no text content");
