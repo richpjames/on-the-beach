@@ -238,7 +238,7 @@ describe("GET /api/release-alerts/:id/details", () => {
   test("a MusicBrainz failure is an explanation, not an empty record", async () => {
     const { alertId } = await makeAlert();
     delete process.env.OTB_DISABLE_EXTERNAL_LOOKUPS;
-    spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response("nope", { status: 503 }));
+    spyOn(globalThis, "fetch").mockResolvedValue(new Response("nope", { status: 503 }));
 
     const res = await makeApp().request(`http://localhost/api/release-alerts/${alertId}/details`);
     expect(res.status).toBe(200);
