@@ -31,6 +31,7 @@ interface TelemetryState {
   sdk?: NodeSDK;
   processor?: LangfuseSpanProcessor;
   enabled?: boolean;
+  shutdown?: boolean;
 }
 
 const globalState = globalThis as typeof globalThis & {
@@ -59,28 +60,42 @@ function traceEnvironment(): string {
 async function startTelemetry(): Promise<boolean> {
   if (!isAiTracingConfigured()) return false;
 
-  const [nodeSdk, otel, vercelAiSdk, ai] = await Promise.all([
-    import("@opentelemetry/sdk-node"),
-    import("@langfuse/otel"),
-    import("@langfuse/vercel-ai-sdk"),
-    import("ai"),
-  ]);
+  let sdk: NodeSDK | undefined;
+  try {
+    const [nodeSdk, otel, vercelAiSdk, ai] = await Promise.all([
+      import("@opentelemetry/sdk-node"),
+      import("@langfuse/otel"),
+      import("@langfuse/vercel-ai-sdk"),
+      import("ai"),
+    ]);
 
-  const processor = new otel.LangfuseSpanProcessor({ environment: traceEnvironment() });
-  const sdk = new nodeSdk.NodeSDK({ spanProcessors: [processor] });
-  sdk.start();
-  ai.registerTelemetry(new vercelAiSdk.LangfuseVercelAiSdkIntegration());
+    const processor = new otel.LangfuseSpanProcessor({ environment: traceEnvironment() });
+    sdk = new nodeSdk.NodeSDK({ spanProcessors: [processor] });
+    sdk.start();
+    ai.registerTelemetry(new vercelAiSdk.LangfuseVercelAiSdkIntegration());
 
-  const current = state();
-  current.processor = processor;
-  current.sdk = sdk;
-  current.enabled = true;
-  return true;
+    const current = state();
+    current.processor = processor;
+    current.sdk = sdk;
+    current.enabled = true;
+    return true;
+  } catch (error) {
+    // Tracing is optional: a broken instrumentation setup must never fail the
+    // feature it was recording. Disable it for the rest of the process.
+    await sdk?.shutdown().catch(() => {});
+    console.warn("[ai] Langfuse tracing unavailable; continuing without tracing:", error);
+    const current = state();
+    current.processor = undefined;
+    current.sdk = undefined;
+    current.enabled = false;
+    return false;
+  }
 }
 
-/** Starts the SDK on first use; resolves false when tracing is disabled. */
-export function ensureAiTelemetry(): Promise<boolean> {
+/** Starts the SDK on first use; resolves false when tracing is disabled or failed. */
+export async function ensureAiTelemetry(): Promise<boolean> {
   const current = state();
+  if (current.shutdown) return false;
   current.init ??= startTelemetry();
   return current.init;
 }
@@ -90,15 +105,19 @@ export async function flushAiTelemetry(): Promise<void> {
   await state().processor?.forceFlush();
 }
 
-/** Flushes and stops the SDK, releasing its timer so a script can exit. */
+/**
+ * Flushes and stops the SDK, releasing its timer so a script can exit.
+ * Shutdown is terminal for this process; later AI calls run untraced.
+ */
 export async function shutdownAiTelemetry(): Promise<void> {
   const current = state();
+  current.shutdown = true;
+  current.init = undefined;
   const sdk = current.sdk;
-  if (!sdk) return;
   current.sdk = undefined;
   current.processor = undefined;
   current.enabled = false;
-  await sdk.shutdown();
+  if (sdk) await sdk.shutdown();
 }
 
 /**

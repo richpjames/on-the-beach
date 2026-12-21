@@ -57,8 +57,12 @@ export function createScanEnricher(
     return withAiTrace(
       {
         name: "scan-release-cover",
-        input: { coverImage: `data:image/jpeg;base64,${base64Image}` },
-        metadata: { feature: "scan" },
+        // Keep the raw cover bytes only on the nested generation observation;
+        // recording the whole base64 here would duplicate it on every scan.
+        input: {
+          coverImage: { mediaType: "image/jpeg", base64Length: base64Image.length },
+        },
+        metadata: { feature: "scan", hasImage: true },
         tags: ["ai", "scan"],
         getOutput: (result) => result,
       },

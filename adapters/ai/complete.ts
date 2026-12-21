@@ -41,12 +41,18 @@ export async function completeJsonPrompt(
   const operationName = options.operationName ?? DEFAULT_OPERATION_NAMES[feature];
   const provider = getAiProvider();
   const model = getAiModel(feature);
-  const metadata = { feature, provider, model };
+  const hasImage = imageBase64 !== undefined;
+  const metadata = { feature, provider, model, hasImage };
 
   return withAiTrace(
     {
       name: operationName,
-      input: [{ role: "user", content }],
+      // The generation observation carries the full prompt and image; keep the
+      // parent observation's input compact instead of duplicating the base64.
+      input: {
+        prompt,
+        ...(hasImage ? { imageBase64Length: imageBase64.length } : {}),
+      },
       metadata,
       tags: ["ai", feature],
       getOutput: (text) => text,
@@ -66,6 +72,7 @@ export async function completeJsonPrompt(
             feature: true,
             provider: true,
             model: true,
+            hasImage: true,
           },
         },
       });
