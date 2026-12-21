@@ -47,6 +47,15 @@ export const SUGGESTION_TARGET = 3;
  */
 export const SUGGESTION_POOL_MULTIPLIER = 3;
 
+/**
+ * Cooldown after a lookup where every link check failed and nothing could be
+ * stored. A failure is not a refusal — it may recover any minute — so this is
+ * far shorter than the empty-lookup day. But it must outlast the hourly sweep:
+ * a persistent failure (expired provider credentials, say) would otherwise
+ * re-browse the artist's whole discography every hour, indefinitely.
+ */
+export const FAILED_CHECK_BACKOFF_MS = 6 * 60 * 60 * 1000;
+
 interface ItemSummary {
   id: number;
   artist_name: string | null;
@@ -141,17 +150,20 @@ export type SuggestionFetchOutcome =
   | "already-pending"
   // MusicBrainz has no untracked release to suggest; retried after a day.
   | "no-candidates"
-  // The lookup failed (network, rate limit, blocked UA); retried on the
-  // next sweep or creation — transient failures must not back off for 24h.
+  // The lookup failed (network, rate limit, blocked UA), or every link check
+  // failed and nothing could be stored. Retried well before the 24h
+  // no-candidates backoff — a failure is not a refusal — but failed checks
+  // cool down for a few hours so a persistent one does not re-browse every
+  // sweep.
   | "error"
   // No artist name, a compilation rather than a real artist, or the artist is
-  // inside its no-candidates backoff window.
+  // inside its backoff window (no-candidates or failed-check).
   | "skipped";
 
-// Artists whose last lookup found nothing suggestible — don't hammer
-// MusicBrainz for them on every attempt. Cleared on server restart.
-// Lookup *errors* deliberately do not enter this map.
-const emptyLookupBackoff = new Map<string, number>();
+// Artists whose last lookup found nothing suggestible, or whose link checks
+// all failed — don't hammer MusicBrainz for them on every attempt. Cleared on
+// server restart. Lookup *throws* deliberately do not enter this map.
+const lookupBackoff = new Map<string, number>();
 const EMPTY_LOOKUP_BACKOFF_MS = 24 * 60 * 60 * 1000;
 
 // One lookup per artist at a time. Without this, the on-demand lookup at
@@ -191,7 +203,7 @@ async function fetchAndStoreSuggestionLocked(
   item: ItemSummary & { artist_name: string },
   backoffKey: string,
 ): Promise<SuggestionFetchOutcome> {
-  const backoffUntil = emptyLookupBackoff.get(backoffKey);
+  const backoffUntil = lookupBackoff.get(backoffKey);
   if (backoffUntil !== undefined && backoffUntil > Date.now()) {
     return "skipped";
   }
@@ -230,15 +242,15 @@ async function fetchAndStoreSuggestionLocked(
     });
 
     if (candidates.length === 0) {
-      emptyLookupBackoff.set(backoffKey, Date.now() + EMPTY_LOOKUP_BACKOFF_MS);
+      lookupBackoff.set(backoffKey, Date.now() + EMPTY_LOOKUP_BACKOFF_MS);
       return "no-candidates";
     }
 
     // A suggestion is offered unasked, so it must point somewhere the record
     // can actually be heard — the provider of choice carries it, or
     // MusicBrainz's external links do. Walk the ranking best-first and keep
-    // the first `wanted` that pass; a check that failed is not a refusal, and
-    // must not back the artist off as if nothing were suggestible.
+    // the first `wanted` that pass; a check that failed is not a refusal —
+    // it gets the short failure cooldown below, not the 24h write-off.
     const suggestions: SuggestedRelease[] = [];
     let checkFailed = false;
     for (const candidate of candidates) {
@@ -250,6 +262,19 @@ async function fetchAndStoreSuggestionLocked(
         musicbrainzReleaseGroupId: candidate.musicbrainzReleaseGroupId,
       });
       if (outcome.kind === "found" || outcome.kind === "unchecked") {
+        // Store as we go: an on-demand lookup that outruns its timeout still
+        // leaves the prompt whatever has been verified so far, and a walk
+        // that dies mid-way keeps the rows it already proved.
+        await db.insert(itemSuggestions).values({
+          sourceItemId: item.id,
+          title: candidate.title,
+          artistName: item.artist_name,
+          itemType: candidate.itemType,
+          year: candidate.year,
+          musicbrainzReleaseId: candidate.musicbrainzReleaseId,
+          musicbrainzReleaseGroupId: candidate.musicbrainzReleaseGroupId,
+          status: "pending",
+        });
         suggestions.push(candidate);
       } else if (outcome.kind === "failed") {
         checkFailed = true;
@@ -257,33 +282,24 @@ async function fetchAndStoreSuggestionLocked(
     }
 
     if (suggestions.length === 0) {
-      if (checkFailed) return "error";
-      emptyLookupBackoff.set(backoffKey, Date.now() + EMPTY_LOOKUP_BACKOFF_MS);
+      if (checkFailed) {
+        lookupBackoff.set(backoffKey, Date.now() + FAILED_CHECK_BACKOFF_MS);
+        return "error";
+      }
+      lookupBackoff.set(backoffKey, Date.now() + EMPTY_LOOKUP_BACKOFF_MS);
       return "no-candidates";
     }
 
-    await db.insert(itemSuggestions).values(
-      suggestions.map((suggestion) => ({
-        sourceItemId: item.id,
-        title: suggestion.title,
-        artistName: item.artist_name,
-        itemType: suggestion.itemType,
-        year: suggestion.year,
-        musicbrainzReleaseId: suggestion.musicbrainzReleaseId,
-        musicbrainzReleaseGroupId: suggestion.musicbrainzReleaseGroupId,
-        status: "pending",
-      })),
-    );
-
     // An artist with fewer suggestible releases than we asked for would
     // otherwise be re-looked-up on every sweep for the slots nothing can
-    // fill; the backoff makes that a daily retry instead. A failed check
-    // leaves the backoff alone — the next sweep retries while it's fresh.
+    // fill; the backoff makes that a daily retry instead. When some checks
+    // passed, a failure leaves the backoff alone — the next sweep tops up
+    // the remaining slots while it's fresh.
     if (!checkFailed) {
       if (suggestions.length < wanted) {
-        emptyLookupBackoff.set(backoffKey, Date.now() + EMPTY_LOOKUP_BACKOFF_MS);
+        lookupBackoff.set(backoffKey, Date.now() + EMPTY_LOOKUP_BACKOFF_MS);
       } else {
-        emptyLookupBackoff.delete(backoffKey);
+        lookupBackoff.delete(backoffKey);
       }
     }
     console.info("[suggestions] stored suggestions", {
@@ -321,8 +337,8 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
  * the spot when nothing was prefetched — e.g. the item was marked listened
  * seconds after being added (before the background prefetch finished), or the
  * earlier prefetch failed. Bounded so the status update stays responsive: on
- * timeout the lookup keeps running in the background and its result is
- * stored for next time.
+ * timeout the prompt gets whatever the lookup has verified and stored so far,
+ * and the lookup keeps running in the background for next time.
  *
  * Whatever was prefetched is used as-is, even if it's a single suggestion:
  * making the user wait on a live MusicBrainz round trip to pad the prompt out
@@ -367,7 +383,7 @@ export async function ensureSuggestionsForItemNow(
     console.warn("[suggestions] on-demand lookup timed out; result will store in background", {
       itemId,
     });
-    return [];
+    return findPendingSuggestionsForItem(itemId);
   }
 
   return findPendingSuggestionsForItem(itemId);
@@ -492,7 +508,7 @@ export async function ensureSuggestionsForToListenArtists(): Promise<void> {
   const outcomes: Record<string, number> = {};
   for (const [key, candidate] of perArtist) {
     if (covered.has(key)) continue;
-    const backoffUntil = emptyLookupBackoff.get(key);
+    const backoffUntil = lookupBackoff.get(key);
     if (backoffUntil !== undefined && backoffUntil > now) continue;
 
     if (fetched > 0) await sleep(sweepThrottleMs());
@@ -512,7 +528,7 @@ export async function ensureSuggestionsForToListenArtists(): Promise<void> {
   }
 }
 
-/** Test hook: forget empty-lookup backoff state. */
+/** Test hook: forget lookup backoff state. */
 export function __clearSuggestionSweepBackoff(): void {
-  emptyLookupBackoff.clear();
+  lookupBackoff.clear();
 }

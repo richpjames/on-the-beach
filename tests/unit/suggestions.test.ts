@@ -1,4 +1,13 @@
-import { describe, expect, mock, spyOn, test, afterEach, beforeEach } from "bun:test";
+import {
+  describe,
+  expect,
+  mock,
+  spyOn,
+  test,
+  afterEach,
+  beforeEach,
+  setSystemTime,
+} from "bun:test";
 import { eq } from "drizzle-orm";
 import * as musicbrainz from "../../adapters/musicbrainz/index";
 import * as releaseLinkCheck from "../../app/release-link-check";
@@ -14,6 +23,7 @@ import {
   ensureSuggestionsForToListenArtists,
   SUGGESTION_TARGET,
   SUGGESTION_POOL_MULTIPLIER,
+  FAILED_CHECK_BACKOFF_MS,
   __clearSuggestionSweepBackoff,
 } from "../../app/suggestions";
 
@@ -492,7 +502,7 @@ describe("suggestion link gate", () => {
     expect(rows.length).toBe(0);
   });
 
-  test("reports error without backing off when a check could not complete", async () => {
+  test("cools down briefly when every check failed, then retries", async () => {
     spyOn(musicbrainz, "findSuggestedReleases").mockResolvedValue([testSuggestion]);
     spyOn(releaseLinkCheck, "checkSuggestionLink").mockResolvedValue({
       kind: "failed",
@@ -506,10 +516,17 @@ describe("suggestion link gate", () => {
       musicbrainz_artist_id: null,
     };
 
-    // A failed check is not an absence — the next attempt must retry, not
-    // sit out the 24h no-candidates backoff.
+    // A failed check is not an absence — it must not sit out the 24h
+    // no-candidates backoff. But a persistent failure must not re-browse the
+    // discography on every attempt either, so it cools down for a few hours.
     expect(await fetchAndStoreSuggestion(summary)).toBe("error");
-    expect(await fetchAndStoreSuggestion(summary)).toBe("error");
+    expect(await fetchAndStoreSuggestion(summary)).toBe("skipped");
+    try {
+      setSystemTime(new Date(Date.now() + FAILED_CHECK_BACKOFF_MS + 1_000));
+      expect(await fetchAndStoreSuggestion(summary)).toBe("error");
+    } finally {
+      setSystemTime();
+    }
   });
 
   test("stores what passed even when a later check failed, and retries the rest", async () => {
@@ -775,6 +792,27 @@ describe("ensureSuggestionsForItemNow", () => {
     expect(later?.title).toBe("Tri Repetae");
   });
 
+  test("returns what the lookup verified so far when it outruns the timeout", async () => {
+    // The browse returns two candidates; the gate passes the first and stalls
+    // on the second, so the timeout lands mid-walk with one row already stored.
+    let releaseSecondCheck: (value: releaseLinkCheck.SuggestionLinkOutcome) => void = () => {};
+    spyOn(musicbrainz, "findSuggestedReleases").mockResolvedValueOnce(testSuggestionSet.slice(0, 2));
+    spyOn(releaseLinkCheck, "checkSuggestionLink").mockImplementation(async (query) => {
+      if (query.title === testSuggestion.title) return { kind: "unchecked" };
+      return new Promise<releaseLinkCheck.SuggestionLinkOutcome>((resolve) => {
+        releaseSecondCheck = resolve;
+      });
+    });
+    const { itemId } = await createArtistWithItem("Mid Walk Band", "Fresh Album");
+
+    const found = await ensureSuggestionsForItemNow(itemId, 50);
+    expect(found.map((row) => row.title)).toEqual(["Tri Repetae"]);
+
+    // Let the stalled check finish so the lookup doesn't leak into the next test.
+    releaseSecondCheck({ kind: "unchecked" });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  });
+
   test("never looks up or surfaces suggestions for a compilation", async () => {
     const mbSpy = spyOn(musicbrainz, "findSuggestedReleases").mockResolvedValue([testSuggestion]);
     const { itemId } = await createArtistWithItem("Various Artists", "Now That's What I Call 42");
@@ -853,6 +891,24 @@ describe("ensureSuggestionsForToListenArtists", () => {
     const callsAfterFirst = mbSpy.mock.calls.filter((c) => c[0].artistName === emptyName).length;
     await ensureSuggestionsForToListenArtists();
     const callsAfterSecond = mbSpy.mock.calls.filter((c) => c[0].artistName === emptyName).length;
+
+    expect(callsAfterFirst).toBe(1);
+    expect(callsAfterSecond).toBe(1);
+  });
+
+  test("backs off artists whose link checks all failed", async () => {
+    const flakyName = `Flaky Gate Band ${Date.now()}`;
+    const mbSpy = spyOn(musicbrainz, "findSuggestedReleases").mockResolvedValue([testSuggestion]);
+    spyOn(releaseLinkCheck, "checkSuggestionLink").mockResolvedValue({
+      kind: "failed",
+      message: "MusicBrainz returned 503",
+    });
+    await createArtistWithItem(flakyName, "Gate Failure Album");
+
+    await ensureSuggestionsForToListenArtists();
+    const callsAfterFirst = mbSpy.mock.calls.filter((c) => c[0].artistName === flakyName).length;
+    await ensureSuggestionsForToListenArtists();
+    const callsAfterSecond = mbSpy.mock.calls.filter((c) => c[0].artistName === flakyName).length;
 
     expect(callsAfterFirst).toBe(1);
     expect(callsAfterSecond).toBe(1);
