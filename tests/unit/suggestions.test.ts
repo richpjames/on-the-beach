@@ -796,7 +796,9 @@ describe("ensureSuggestionsForItemNow", () => {
     // The browse returns two candidates; the gate passes the first and stalls
     // on the second, so the timeout lands mid-walk with one row already stored.
     let releaseSecondCheck: (value: releaseLinkCheck.SuggestionLinkOutcome) => void = () => {};
-    spyOn(musicbrainz, "findSuggestedReleases").mockResolvedValueOnce(testSuggestionSet.slice(0, 2));
+    spyOn(musicbrainz, "findSuggestedReleases").mockResolvedValueOnce(
+      testSuggestionSet.slice(0, 2),
+    );
     spyOn(releaseLinkCheck, "checkSuggestionLink").mockImplementation(async (query) => {
       if (query.title === testSuggestion.title) return { kind: "unchecked" };
       return new Promise<releaseLinkCheck.SuggestionLinkOutcome>((resolve) => {

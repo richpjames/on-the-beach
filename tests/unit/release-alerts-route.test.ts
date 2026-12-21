@@ -238,6 +238,10 @@ describe("GET /api/release-alerts/:id/details", () => {
   test("a MusicBrainz failure is an explanation, not an empty record", async () => {
     const { alertId } = await makeAlert();
     delete process.env.OTB_DISABLE_EXTERNAL_LOOKUPS;
+    // Every attempt must stay mocked: the adapter retries a 503 down its
+    // backoff ladder, and a once-mock would let the retry escape to the real
+    // network — a slow MusicBrainz answer then holds the shared request gate
+    // shut for the next test's lookups too.
     spyOn(globalThis, "fetch").mockResolvedValue(new Response("nope", { status: 503 }));
 
     const res = await makeApp().request(`http://localhost/api/release-alerts/${alertId}/details`);
