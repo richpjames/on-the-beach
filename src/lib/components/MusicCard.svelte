@@ -149,6 +149,8 @@
         class="music-card__artwork music-card__artwork--link"
         src={item.artwork_url}
         alt="Artwork for {item.title}"
+        loading="lazy"
+        decoding="async"
       />
     {:else}
       <img
