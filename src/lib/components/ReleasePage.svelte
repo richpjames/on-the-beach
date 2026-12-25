@@ -919,10 +919,15 @@
       {#if data.artworkUrl}
         {#if !coarsePointer && hereTarget}
           <button
+            type="button"
             class="release-page__artwork-play"
             title={hereTarget.service}
             aria-label={`Listen on ${hereTarget.service}`}
-            onclick={hereTarget.play}
+            onclick={(event) => {
+              // The cover is a play control, never a form submit or link.
+              event.preventDefault();
+              hereTarget.play();
+            }}
           >
             <img class="release-page__artwork" src={data.artworkUrl} alt="Artwork for {item.title}" />
           </button>
@@ -1056,6 +1061,7 @@
           <div class="release-page__actions">
             {#if !coarsePointer && hereTarget}
               <button
+                type="button"
                 class="btn release-page__listen-btn"
                 data-src={hereTarget.src}
                 data-title={item.title}
@@ -1068,6 +1074,7 @@
                 onclick={hereTarget.play}>Listen here</button
               >
               <button
+                type="button"
                 class="btn release-page__queue-btn"
                 id="queue-release-btn"
                 data-src={hereTarget.src}
