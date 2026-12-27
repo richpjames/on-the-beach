@@ -21,9 +21,10 @@ Read-only access over SSH via `bun run db:prod` (setup: README, "Querying Produc
 
 ### Finishing work means opening a PR
 Whenever work is finished, open a PR — don't wait to be asked (unless the user explicitly says not to). Opening a PR means the full loop:
-1. Create the PR.
-2. Watch CI until it passes GREEN (e.g. `gh pr checks --watch` / `gh run watch`) — don't fire-and-forget.
-3. Ensure there are no merge conflicts against `main` (`gh pr view --json mergeable,mergeStateStatus`).
+1. Fetch `origin/main` and update your branch against it (merge or rebase, resolving conflicts and pushing) — before opening the PR and again before calling it ready. Never open or leave a PR on a branch that is behind `main`.
+2. Create the PR.
+3. Watch CI until it passes GREEN (e.g. `gh pr checks --watch` / `gh run watch`) — don't fire-and-forget.
+4. Ensure there are no merge conflicts against `main` (`gh pr view --json mergeable,mergeStateStatus`).
 If CI fails or conflicts exist, fix or surface them rather than reporting the PR as opened.
 
 ### PR hygiene
