@@ -3,13 +3,9 @@
 This project uses Bun, not node.
 
 - All visual elements must be consistent with the retro design, think Encarta, Windows 97, Discworld.
-### Before pushing
-- Ensure you have run all the tests locally 
-### When work is finished
-- Open a PR without being asked — only skip it if the user explicitly says not to.
-- Check the GitHub checks for the branch have passed. If they fail investigate and fix the error.
-
 - When making visual changes always consider how they will look on smaller screens (mobiles/tablets etc).
+- Run all the tests locally before pushing.
+- When work is finished, open a PR without being asked — see "Finishing work means opening a PR" under Working preferences.
 
 ## Inspecting the production DB
 Read-only access over SSH via `bun run db:prod` (setup: README, "Querying Production From Local"):
