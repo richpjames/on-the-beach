@@ -26,7 +26,7 @@ bun run eval:resolution -- --config e2e --strategy R4 \
 
 ## Rules and gotchas
 
-- The harness zeroes provider gap env vars and paces itself: 1.5s MusicBrainz, 1.1s other hosts. Don't raise concurrency, remove pacing, or bypass the fetch wrapper.
+- The harness zeroes the catalogue request-gap env vars (`OTB_MB_MIN_REQUEST_GAP_MS`, `OTB_DISCOGS_MIN_REQUEST_GAP_MS`) and paces itself: 1.5s MusicBrainz, 1.1s other hosts. Don't raise concurrency, remove pacing, or bypass the fetch wrapper.
 - Successful responses are cached in `eval/resolution/results/search-cache.json` (gitignored); 503/429 are retried with backoff and never cached. Use `--no-cache` for a clean network run. A throttled request recorded as absence silently deflates the score.
 - Scoring is work-level: `releaseGroupIds` for MusicBrainz, `masterIds` for Discogs, falling back to `releaseIds` when no master. `expected.<db>.resolvable: false` means correct abstention.
 - Report the four outcomes separately: `hit`, `false-id`, `miss`, `correct-abstain`. Print resolution rate (`hit / resolvable`) and false-ID rate (`false-id / total`) per database and combined. Read per-database columns over "Either"; report `falseIdAlongsideHit` ("found, but poisoned") separately.
