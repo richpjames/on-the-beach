@@ -1,7 +1,5 @@
 # AGENTS.md
 
-This project uses Bun, not node.
-
 - When making visual changes always consider how they will look on smaller screens (mobiles/tablets etc).
 - When work is finished, open a PR without being asked — see "Finishing work means opening a PR" under Working preferences.
 
@@ -25,11 +23,6 @@ Whenever work is finished, open a PR — don't wait to be asked (unless the user
 4. Ensure there are no merge conflicts against `main` (`gh pr view --json mergeable,mergeStateStatus`).
    If CI fails or conflicts exist, fix or surface them rather than reporting the PR as opened.
 
-### PR hygiene
-
-- Never add a "Generated with Claude Code" footer (or any generated-by line) to PR bodies.
-- Always state the full PR URL prominently, on its own line, every time a PR is created or updated.
-
 ### CI flakes: find and fix, never retry
 
 Any CI flake is dealt with aggressively: reproduce it, find the root cause, fix it. Never add retries, sleeps or looser timeouts to mask one — `playwright.config.ts` sets `retries: 0` deliberately, and a test that only passes on the second attempt is a bug to fix.
@@ -46,10 +39,6 @@ How to interact with it:
 - Read the guide comment and inline findings. Fix real findings by hand and push the fix in the same PR.
 - Reply in each finding's thread saying what you changed, or why you won't change it; resolve the thread once addressed.
 - Treat findings as advisory: verify each against the repo conventions and the code before changing anything. Never blindly apply its suggestions or one-click accept committable suggestions.
-
-### Plain terms over jargon
-
-Prefer the word the repo already uses for a concept over the textbook term (e.g. `--config ground-truth`, not `--config oracle`; the repo's word for a provider is "source" / `SourceName`). If a term needs a glossary entry to be understood, it probably needs renaming instead. Applies to identifiers, CLI flags, and prose in reports.
 
 ### Hexagonal architecture
 
