@@ -43,3 +43,12 @@ How to interact with it:
 ### Hexagonal architecture
 
 See `docs/architecture.md` for the layer layout, import boundaries, and where a new music source is wired in.
+
+## Memory
+
+`MEMORY.md` at the repo root holds durable facts learned across sessions (environment quirks, third-party gotchas, decisions learned the hard way). It is loaded into every session via `instructions` in `.opencode/opencode.json`.
+
+- When the user says "remember ...", or you learn a durable project fact worth keeping, append a short dated bullet to `MEMORY.md` with the edit tool.
+- Check for an existing entry first; update or remove stale entries rather than duplicating them.
+- Standing instructions belong in `AGENTS.md`; learned notes belong in `MEMORY.md`.
+- Never record secrets, tokens, or credentials in `MEMORY.md`.
