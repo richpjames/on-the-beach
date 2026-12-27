@@ -21,7 +21,7 @@ bun run eval:resolution -- --config e2e --strategy R4 \
   --vision-strategy A
 ```
 
-- `--strategy R1,R2,…` (default: all), `--limit N`, `--config ground-truth|e2e` (default ground-truth), `--vision-results <path>` required for `e2e`, `--vision-strategy A` (default: first strategy in the file), `--no-cache`.
+- `--strategy R1,R2,…` — always pass an explicit list and exclude `R6` (omitting `--strategy` runs all strategies, including the broken `R6`). Also `--limit N`, `--config ground-truth|e2e` (default ground-truth), `--vision-results <path>` required for `e2e`, `--vision-strategy A` (default: first strategy in the file), `--no-cache`.
 - Strategies are resolver configurations, not separate implementations: R1/R2 MusicBrainz, R3 Discogs, R4 both (production candidate), R5 strict abstention, R6 LLM adjudication.
 
 ## Rules and gotchas
