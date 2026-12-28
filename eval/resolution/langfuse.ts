@@ -479,8 +479,8 @@ export async function runResolutionExperiment(
 
   return {
     cases,
-    // Match the local run's summarise(fixtures, records) so fixture-set totals
-    // cannot differ depending on whether Langfuse was enabled.
+    // Match the local run's summarise(fixtures, records): only recorded cases
+    // enter totals, so fixtures skipped for missing input stay excluded.
     summary: summarise(params.fixtures, cases),
     failures,
     experiment: {

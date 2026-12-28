@@ -9,7 +9,6 @@ import {
   runResolutionExperiment,
   type ResolutionCaseRecord,
   type ResolutionExperimentOutput,
-  type ResolutionExperimentResult,
 } from "./langfuse";
 import { scoreCase, summarise, type ReturnedIds, type Summary } from "./score";
 import { strategies, type ResolutionStrategy } from "./strategies";
@@ -121,7 +120,7 @@ const sleep = (ms: number): Promise<void> =>
 
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
   const url = String(input instanceof Request ? input.url : input);
-  const host = new URL(url).host;
+  const host = new URL(url).hostname;
   if (!PACED_PROVIDER_HOSTS.has(host)) return realFetch(input, init);
 
   const cached = cache[url];
@@ -248,8 +247,9 @@ if (selected.length === 0) {
   process.exit(1);
 }
 
-const useLangfuse = isLangfuseExperimentConfigured() && !hasFlag("--no-langfuse");
-if (hasFlag("--langfuse") && !hasFlag("--no-langfuse") && !isLangfuseExperimentConfigured()) {
+const langfuseRequested = hasFlag("--langfuse");
+let useLangfuse = isLangfuseExperimentConfigured() && !hasFlag("--no-langfuse");
+if (langfuseRequested && !hasFlag("--no-langfuse") && !isLangfuseExperimentConfigured()) {
   console.error(
     "--langfuse needs both LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY (outside NODE_ENV=test)",
   );
@@ -259,11 +259,18 @@ if (hasFlag("--langfuse") && !hasFlag("--no-langfuse") && !isLangfuseExperimentC
 let langfuseClient: import("@langfuse/client").LangfuseClient | undefined;
 if (useLangfuse) {
   if (!(await ensureAiTelemetry())) {
-    console.error("Langfuse telemetry could not be initialised; refusing to run without traces");
-    process.exit(1);
+    if (langfuseRequested) {
+      console.error("Langfuse telemetry could not be initialised; refusing to run without traces");
+      process.exit(1);
+    }
+    console.warn(
+      "Langfuse telemetry could not be initialised; continuing without Langfuse experiments",
+    );
+    useLangfuse = false;
+  } else {
+    const { LangfuseClient } = await import("@langfuse/client");
+    langfuseClient = new LangfuseClient();
   }
-  const { LangfuseClient } = await import("@langfuse/client");
-  langfuseClient = new LangfuseClient();
 }
 
 // ---------------------------------------------------------------------------
@@ -330,32 +337,42 @@ async function runStrategy(
 async function runStrategyViaLangfuse(
   strategy: ResolutionStrategy,
   client: import("@langfuse/client").LangfuseClient,
-): Promise<ResolutionExperimentResult> {
+): Promise<StrategyResult> {
   for (const fixture of fixtures) {
     if (!inputs.has(fixture.id)) {
       console.warn(`  ${fixture.id}: no input for this fixture, skipped`);
     }
   }
-  const result = await runResolutionExperiment({
-    client,
-    fixtures,
-    inputs,
-    config,
-    vision,
-    strategy,
-    runAt,
-    resolve: (_fixture, input) => resolveCase(input, strategy),
-    onItemComplete: (completed, total) => {
-      process.stdout.write(
-        `\r  ${strategy.id}  ${completed}/${total}  ` +
-          `net ${networkCalls} cached ${cacheHits} retried ${retries}   `,
-      );
-    },
-  });
-  process.stdout.write("\n");
-  const link = result.experiment.url ?? result.experiment.runName;
-  console.log(`  Langfuse experiment: ${link}`);
-  return result;
+  try {
+    const result = await runResolutionExperiment({
+      client,
+      fixtures,
+      inputs,
+      config,
+      vision,
+      strategy,
+      runAt,
+      resolve: (_fixture, input) => resolveCase(input, strategy),
+      onItemComplete: (completed, total) => {
+        process.stdout.write(
+          `\r  ${strategy.id}  ${completed}/${total}  ` +
+            `net ${networkCalls} cached ${cacheHits} retried ${retries}   `,
+        );
+      },
+    });
+    process.stdout.write("\n");
+    const link = result.experiment.url ?? result.experiment.runName;
+    console.log(`  Langfuse experiment: ${link}`);
+    return result;
+  } catch (error) {
+    // The mirror is best-effort: a Langfuse outage must not lose the local
+    // report. Completed provider responses are still in the in-memory cache,
+    // so the fallback re-runs quickly without re-hitting the catalogues.
+    process.stdout.write("\n");
+    const message = error instanceof Error ? error.message : String(error);
+    console.warn(`  Langfuse experiment failed; writing the local report instead: ${message}`);
+    return runStrategy(strategy);
+  }
 }
 
 function formatRate(value: number): string {
