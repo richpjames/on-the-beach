@@ -366,11 +366,12 @@ async function runStrategyViaLangfuse(
     return result;
   } catch (error) {
     // The mirror is best-effort: a Langfuse outage must not lose the local
-    // report. Completed provider responses are still in the in-memory cache,
-    // so the fallback re-runs quickly without re-hitting the catalogues.
+    // report. Stop mirroring for the remaining strategies so the rest of the
+    // sweep does not retry a broken endpoint.
     process.stdout.write("\n");
     const message = error instanceof Error ? error.message : String(error);
     console.warn(`  Langfuse experiment failed; writing the local report instead: ${message}`);
+    langfuseClient = undefined;
     return runStrategy(strategy);
   }
 }
