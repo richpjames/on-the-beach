@@ -9,6 +9,7 @@
         "@ai-sdk/mistral": "^4.0.95",
         "@ai-sdk/openai-compatible": "^3.0.100",
         "@capacitor/splash-screen": "^9.0.3",
+        "@langfuse/client": "^6.2.0",
         "@langfuse/otel": "^6.2.0",
         "@langfuse/tracing": "^6.2.0",
         "@langfuse/vercel-ai-sdk": "^6.2.0",
@@ -330,6 +331,8 @@
     "@jridgewell/trace-mapping": ["@jridgewell/trace-mapping@0.3.31", "", { "dependencies": { "@jridgewell/resolve-uri": "^3.1.0", "@jridgewell/sourcemap-codec": "^1.4.14" } }, "sha512-zzNR+SdQSDJzc8joaeP8QQoCQr8NuYx2dIIytl1QeBEZHJ9uW6hebsrYgbz8hJwUQao3TWCMtmfV8Nu1twOLAw=="],
 
     "@js-sdsl/ordered-map": ["@js-sdsl/ordered-map@4.4.2", "", {}, "sha512-iUKgm52T8HOE/makSxjqoWhe95ZJA1/G1sYsGev2JDKUSS14KAgg1LHb+Ba+IPow0xflbnSkOsZcO08C7w1gYw=="],
+
+    "@langfuse/client": ["@langfuse/client@6.2.0", "", { "dependencies": { "@langfuse/core": "^6.2.0", "@langfuse/tracing": "^6.2.0", "mustache": "^4.2.0" }, "peerDependencies": { "@opentelemetry/api": "^1.9.0" } }, "sha512-24qRVjHDcblI4AiYk0dL3HDvkFbFPAXEzS8Li31Lr6J2V4Ng7UdwM4Xq0yMGcssUooxD8D5G7ocXZFR9s67ACw=="],
 
     "@langfuse/core": ["@langfuse/core@6.2.0", "", { "peerDependencies": { "@opentelemetry/api": "^1.9.0" } }, "sha512-aZU4zZx6ZSVRvrWFIX9SXsd4A7V5AOxVSJOmayxOocQRIRxMkwyW0r9QoGFhTscoccxMkLkevaFCIYhY0sA5Hg=="],
 
@@ -1112,6 +1115,8 @@
     "mrmime": ["mrmime@2.0.1", "", {}, "sha512-Y3wQdFg2Va6etvQ5I82yUhGdsKrcYox6p7FfL1LbK2J4V01F9TGlepTIhnK24t7koZibmg82KGglhA1XK5IsLQ=="],
 
     "ms": ["ms@2.1.2", "", {}, "sha512-sGkPx+VjMtmA6MX27oA4FBFELFCZZ4S4XqeGOXCv68tT+jb3vk/RyaKWP0PTKyWtmLSM0b+adUTEvbs1PEaH2w=="],
+
+    "mustache": ["mustache@4.2.0", "", { "bin": { "mustache": "bin/mustache" } }, "sha512-71ippSywq5Yb7/tVYyGbkBggbU8H3u5Rz56fH60jGFgr8uHwxs+aSKeqmluIVzM0m0kB7xQjKS6qPfd0b2ZoqQ=="],
 
     "mutation-server-protocol": ["mutation-server-protocol@0.4.1", "", { "dependencies": { "zod": "^4.1.12" } }, "sha512-SBGK0j8hLDne7bktgThKI8kGvGTx3rY3LAeQTmOKZ5bVnL/7TorLMvcVF7dIPJCu5RNUWhkkuF53kurygYVt3g=="],
 
