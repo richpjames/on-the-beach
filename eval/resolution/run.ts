@@ -268,8 +268,23 @@ if (useLangfuse) {
     );
     useLangfuse = false;
   } else {
-    const { LangfuseClient } = await import("@langfuse/client");
-    langfuseClient = new LangfuseClient();
+    try {
+      const { LangfuseClient } = await import("@langfuse/client");
+      langfuseClient = new LangfuseClient();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (langfuseRequested) {
+        console.error(`Langfuse client could not be initialised: ${message}`);
+        await shutdownAiTelemetry();
+        process.exit(1);
+      }
+      // Keep useLangfuse true so the finally still shuts telemetry down; the
+      // run loop falls back to the local path while langfuseClient is unset.
+      console.warn(
+        `Langfuse client could not be initialised; continuing without experiments: ${message}`,
+      );
+      langfuseClient = undefined;
+    }
   }
 }
 
