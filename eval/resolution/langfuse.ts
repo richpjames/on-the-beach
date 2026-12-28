@@ -264,26 +264,74 @@ function summaryFromItemResults(
   return summarise(fixtures, scores);
 }
 
-export const resolutionRunEvaluator: RunEvaluator<
+function completeItemResults(
+  itemResults: ExperimentItemResult<
+    ResolutionExperimentInput,
+    ResolutionExperimentExpected,
+    ResolutionExperimentMetadata
+  >[],
+  expectedData: ResolutionExperimentItem[],
+): ExperimentItemResult<
   ResolutionExperimentInput,
   ResolutionExperimentExpected,
   ResolutionExperimentMetadata
-> = async ({ itemResults }) => {
-  const summary = summaryFromItemResults(itemResults);
-  return [
-    ...tallyEvaluations("mb", summary.mb),
-    ...tallyEvaluations("discogs", summary.discogs),
-    ...tallyEvaluations("either", summary.either),
-    {
-      name: "false_id_alongside_hit_count",
-      value: summary.either.falseIdAlongsideHit,
-      dataType: "NUMERIC",
-      comment:
-        `${summary.either.falseIdAlongsideHit} of the Either hits also returned a wrong id ` +
-        "on the other database — found, but poisoned.",
-    },
-  ];
-};
+>[] {
+  if (expectedData.length === 0) return itemResults;
+  const seen = new Set<string>();
+  for (const result of itemResults) {
+    const metadata = result.item.metadata as ResolutionExperimentMetadata | undefined;
+    const input = result.item.input as ResolutionExperimentInput | undefined;
+    const fixtureId = metadata?.fixtureId ?? input?.fixtureId;
+    if (fixtureId) seen.add(fixtureId);
+  }
+  const completed = [...itemResults];
+  for (const expected of expectedData) {
+    const input = expected.input as ResolutionExperimentInput | undefined;
+    const fixtureId = input?.fixtureId;
+    if (!fixtureId || seen.has(fixtureId)) continue;
+    // The runner drops an item whose task threw. Keep it in the denominator so
+    // the run scores match the local report, which records those as failures.
+    completed.push({
+      item: expected,
+      input: expected.input,
+      expectedOutput: expected.expectedOutput,
+      output: {
+        returned: EMPTY_RETURNED_IDS,
+        status: "failed",
+        errors: ["experiment task returned no result"],
+      } satisfies ResolutionExperimentOutput,
+      evaluations: [],
+    });
+  }
+  return completed;
+}
+
+export function createResolutionRunEvaluator(
+  expectedData: ResolutionExperimentItem[] = [],
+): RunEvaluator<
+  ResolutionExperimentInput,
+  ResolutionExperimentExpected,
+  ResolutionExperimentMetadata
+> {
+  return async ({ itemResults }) => {
+    const summary = summaryFromItemResults(completeItemResults(itemResults, expectedData));
+    return [
+      ...tallyEvaluations("mb", summary.mb),
+      ...tallyEvaluations("discogs", summary.discogs),
+      ...tallyEvaluations("either", summary.either),
+      {
+        name: "false_id_alongside_hit_count",
+        value: summary.either.falseIdAlongsideHit,
+        dataType: "NUMERIC",
+        comment:
+          `${summary.either.falseIdAlongsideHit} of the Either hits also returned a wrong id ` +
+          "on the other database — found, but poisoned.",
+      },
+    ];
+  };
+}
+
+export const resolutionRunEvaluator = createResolutionRunEvaluator();
 
 export function resolutionExperimentRunName(params: {
   config: string;
@@ -418,7 +466,7 @@ export async function runResolutionExperiment(
       return output;
     },
     evaluators: [resolutionItemEvaluator],
-    runEvaluators: [resolutionRunEvaluator],
+    runEvaluators: [createResolutionRunEvaluator(data)],
     // The resolver's request gate and cache are process-wide and serial.
     maxConcurrency: 1,
   });
@@ -431,7 +479,9 @@ export async function runResolutionExperiment(
 
   return {
     cases,
-    summary: summarise(runFixtures, cases),
+    // Match the local run's summarise(fixtures, records) so fixture-set totals
+    // cannot differ depending on whether Langfuse was enabled.
+    summary: summarise(params.fixtures, cases),
     failures,
     experiment: {
       id: result.experimentId,

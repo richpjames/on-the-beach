@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   buildResolutionExperimentData,
+  createResolutionRunEvaluator,
   isLangfuseExperimentConfigured,
   resolutionExperimentRunName,
   resolutionItemEvaluator,
@@ -196,6 +197,27 @@ describe("resolution experiment evaluators", () => {
     expect(byName.get("false_id_rate_discogs")).toBe(0);
     expect(byName.get("false_id_rate_either")).toBe(0);
     expect(byName.get("false_id_alongside_hit_count")).toBe(0);
+  });
+
+  test("run evaluator keeps skipped items in the denominator as failures", async () => {
+    const expectedData = buildResolutionExperimentData({
+      fixtures: [hitFixture, missFixture],
+      inputs: new Map([
+        [hitFixture.id, { artist: hitFixture.artist, title: hitFixture.title }],
+        [missFixture.id, { artist: missFixture.artist, title: missFixture.title }],
+      ]),
+      config: "ground-truth",
+      strategy: "R4",
+    });
+    // Only the first item came back; the second task threw and the runner
+    // dropped it. Its miss must still count in the run-level rate.
+    const evaluations = await createResolutionRunEvaluator(expectedData)({
+      itemResults: [itemResult(hitFixture, hitOutput)] as never,
+    });
+    const byName = new Map(
+      (Array.isArray(evaluations) ? evaluations : [evaluations]).map((e) => [e.name, e.value]),
+    );
+    expect(byName.get("resolution_rate_either")).toBe(0.5);
   });
 });
 
