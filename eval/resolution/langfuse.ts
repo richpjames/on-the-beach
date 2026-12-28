@@ -372,9 +372,13 @@ function casesFromItemResults(params: {
     const errors = output?.errors ?? [];
     if (status === "failed") failures += 1;
     const score = scoreCase(fixture, returned);
+    const knownInput = params.inputs.get(fixtureId);
     recordById.set(fixtureId, {
       ...score,
-      input: { artist: input?.artist ?? "", title: input?.title ?? "" },
+      input: {
+        artist: input?.artist ?? knownInput?.artist ?? "",
+        title: input?.title ?? knownInput?.title ?? "",
+      },
       returned,
       status,
       errors,
