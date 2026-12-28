@@ -50,6 +50,7 @@
     "@ai-sdk/mistral": "^4.0.95",
     "@ai-sdk/openai-compatible": "^3.0.100",
     "@capacitor/splash-screen": "^9.0.3",
+    "@langfuse/client": "^6.2.0",
     "@langfuse/otel": "^6.2.0",
     "@langfuse/tracing": "^6.2.0",
     "@langfuse/vercel-ai-sdk": "^6.2.0",

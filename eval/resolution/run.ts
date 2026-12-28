@@ -1,9 +1,17 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 import { resolveRelease, resolveDiscogs, resolveMusicBrainz } from "../../app/release-resolver";
+import { ensureAiTelemetry, shutdownAiTelemetry } from "../../adapters/ai/telemetry";
 import { adjudicateR6 } from "./r6";
 import type { EvalManifest } from "../types";
-import { scoreCase, summarise, type CaseScore, type ReturnedIds, type Summary } from "./score";
+import {
+  isLangfuseExperimentConfigured,
+  runResolutionExperiment,
+  type ResolutionCaseRecord,
+  type ResolutionExperimentOutput,
+  type ResolutionExperimentResult,
+} from "./langfuse";
+import { scoreCase, summarise, type ReturnedIds, type Summary } from "./score";
 import { strategies, type ResolutionStrategy } from "./strategies";
 
 // ---------------------------------------------------------------------------
@@ -76,6 +84,11 @@ process.env.OTB_DISCOGS_MIN_REQUEST_GAP_MS = "0";
  */
 const MIN_GAP_MS: Record<string, number> = { "musicbrainz.org": 1_500 };
 const DEFAULT_GAP_MS = 1_100;
+// Only the catalogue providers are cached and paced. Langfuse (experiment
+// traces and scores) and Mistral (R6 adjudication) must go straight through —
+// pacing them would slow the run by a second per report and caching their POST
+// responses would replay a stale answer.
+const PACED_PROVIDER_HOSTS = new Set(["musicbrainz.org", "api.discogs.com"]);
 
 /**
  * A 503 from MusicBrainz means "slow down", not "no such record". Retried with
@@ -108,6 +121,9 @@ const sleep = (ms: number): Promise<void> =>
 
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
   const url = String(input instanceof Request ? input.url : input);
+  const host = new URL(url).host;
+  if (!PACED_PROVIDER_HOSTS.has(host)) return realFetch(input, init);
+
   const cached = cache[url];
   if (cached) {
     cacheHits += 1;
@@ -117,7 +133,6 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     });
   }
 
-  const host = new URL(url).host;
   const gap = MIN_GAP_MS[host] ?? DEFAULT_GAP_MS;
 
   let response: Response | null = null;
@@ -233,15 +248,49 @@ if (selected.length === 0) {
   process.exit(1);
 }
 
+const useLangfuse = isLangfuseExperimentConfigured() && !hasFlag("--no-langfuse");
+if (hasFlag("--langfuse") && !hasFlag("--no-langfuse") && !isLangfuseExperimentConfigured()) {
+  console.error(
+    "--langfuse needs both LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY (outside NODE_ENV=test)",
+  );
+  process.exit(1);
+}
+
+let langfuseClient: import("@langfuse/client").LangfuseClient | undefined;
+if (useLangfuse) {
+  if (!(await ensureAiTelemetry())) {
+    console.error("Langfuse telemetry could not be initialised; refusing to run without traces");
+    process.exit(1);
+  }
+  const { LangfuseClient } = await import("@langfuse/client");
+  langfuseClient = new LangfuseClient();
+}
+
 // ---------------------------------------------------------------------------
 // Run
 // ---------------------------------------------------------------------------
 
-interface CaseRecord extends CaseScore {
-  input: { artist: string; title: string };
-  returned: ReturnedIds;
-  status: string;
-  errors: string[];
+type CaseRecord = ResolutionCaseRecord;
+
+function returnedIds(outcome: Awaited<ReturnType<typeof resolveRelease>>): ReturnedIds {
+  return {
+    musicbrainzReleaseGroupId: outcome.ids?.musicbrainzReleaseGroupId ?? null,
+    musicbrainzReleaseId: outcome.ids?.musicbrainzReleaseId ?? null,
+    discogsMasterId: outcome.ids?.discogsMasterId ?? null,
+    discogsReleaseId: outcome.ids?.discogsReleaseId ?? null,
+  };
+}
+
+async function resolveCase(
+  input: { artist: string; title: string },
+  strategy: ResolutionStrategy,
+): Promise<ResolutionExperimentOutput> {
+  const outcome = await resolveRelease(input, strategy.options);
+  return {
+    returned: returnedIds(outcome),
+    status: outcome.status,
+    errors: outcome.errors.map((e) => `${e.provider}: ${e.message}`),
+  };
 }
 
 async function runStrategy(
@@ -257,22 +306,15 @@ async function runStrategy(
       continue;
     }
 
-    const outcome = await resolveRelease(input, strategy.options);
-    if (outcome.status === "failed") failures += 1;
-
-    const returned: ReturnedIds = {
-      musicbrainzReleaseGroupId: outcome.ids?.musicbrainzReleaseGroupId ?? null,
-      musicbrainzReleaseId: outcome.ids?.musicbrainzReleaseId ?? null,
-      discogsMasterId: outcome.ids?.discogsMasterId ?? null,
-      discogsReleaseId: outcome.ids?.discogsReleaseId ?? null,
-    };
-    const score = scoreCase(fixture, returned);
+    const output = await resolveCase(input, strategy);
+    if (output.status === "failed") failures += 1;
+    const score = scoreCase(fixture, output.returned);
     records.push({
       ...score,
       input,
-      returned,
-      status: outcome.status,
-      errors: outcome.errors.map((e) => `${e.provider}: ${e.message}`),
+      returned: output.returned,
+      status: output.status,
+      errors: output.errors,
     });
 
     process.stdout.write(
@@ -283,6 +325,37 @@ async function runStrategy(
   process.stdout.write("\n");
 
   return { cases: records, summary: summarise(fixtures, records), failures };
+}
+
+async function runStrategyViaLangfuse(
+  strategy: ResolutionStrategy,
+  client: import("@langfuse/client").LangfuseClient,
+): Promise<ResolutionExperimentResult> {
+  for (const fixture of fixtures) {
+    if (!inputs.has(fixture.id)) {
+      console.warn(`  ${fixture.id}: no input for this fixture, skipped`);
+    }
+  }
+  const result = await runResolutionExperiment({
+    client,
+    fixtures,
+    inputs,
+    config,
+    vision,
+    strategy,
+    runAt,
+    resolve: (_fixture, input) => resolveCase(input, strategy),
+    onItemComplete: (completed, total) => {
+      process.stdout.write(
+        `\r  ${strategy.id}  ${completed}/${total}  ` +
+          `net ${networkCalls} cached ${cacheHits} retried ${retries}   `,
+      );
+    },
+  });
+  process.stdout.write("\n");
+  const link = result.experiment.url ?? result.experiment.runName;
+  console.log(`  Langfuse experiment: ${link}`);
+  return result;
 }
 
 function formatRate(value: number): string {
@@ -332,13 +405,18 @@ interface StrategyResult {
   cases: CaseRecord[];
   summary: Summary;
   failures: number;
+  experiment?: {
+    id: string;
+    runName: string;
+    url?: string;
+  };
 }
 
 async function runStrategyR6(strategy: ResolutionStrategy): Promise<StrategyResult> {
   const records: CaseRecord[] = [];
   let failures = 0;
 
-  for (const [index, fixture] of fixtures.entries()) {
+  for (const fixture of fixtures) {
     const input = inputs.get(fixture.id);
     if (!input) {
       console.warn(`  ${fixture.id}: no input for this fixture, skipped`);
@@ -383,30 +461,43 @@ async function runStrategyR6(strategy: ResolutionStrategy): Promise<StrategyResu
 
 const report: Record<string, unknown> = {};
 
-for (const strategy of selected) {
-  console.log(`\n▶ ${strategy.id} — ${strategy.name}`);
-  const { cases, summary, failures } =
-    strategy.id === "R6" ? await runStrategyR6(strategy) : await runStrategy(strategy);
-  printReport(strategy, summary, failures);
-  report[strategy.id] = {
-    name: strategy.name,
-    options: strategy.options,
-    summary,
-    failures,
-    cases,
-  };
-  saveCache();
-}
+try {
+  for (const strategy of selected) {
+    console.log(`\n▶ ${strategy.id} — ${strategy.name}`);
+    const result: StrategyResult =
+      strategy.id === "R6"
+        ? await runStrategyR6(strategy)
+        : useLangfuse && langfuseClient
+          ? await runStrategyViaLangfuse(strategy, langfuseClient)
+          : await runStrategy(strategy);
+    const { cases, summary, failures, experiment } = result;
+    printReport(strategy, summary, failures);
+    report[strategy.id] = {
+      name: strategy.name,
+      options: strategy.options,
+      summary,
+      failures,
+      cases,
+      ...(experiment ? { experiment } : {}),
+    };
+    saveCache();
+  }
 
-mkdirSync(RESULTS_DIR, { recursive: true });
-const outputPath = resolve(RESULTS_DIR, `resolution-${config}-${runAt.replace(/[:.]/g, "-")}.json`);
-writeFileSync(
-  outputPath,
-  JSON.stringify(
-    { runAt, config, vision, caseCount: fixtures.length, strategies: report },
-    null,
-    2,
-  ),
-);
-console.log(`\nWrote ${outputPath}`);
-console.log(`Requests: ${networkCalls} network, ${cacheHits} cached, ${retries} retried`);
+  mkdirSync(RESULTS_DIR, { recursive: true });
+  const outputPath = resolve(
+    RESULTS_DIR,
+    `resolution-${config}-${runAt.replace(/[:.]/g, "-")}.json`,
+  );
+  writeFileSync(
+    outputPath,
+    JSON.stringify(
+      { runAt, config, vision, caseCount: fixtures.length, strategies: report },
+      null,
+      2,
+    ),
+  );
+  console.log(`\nWrote ${outputPath}`);
+  console.log(`Requests: ${networkCalls} network, ${cacheHits} cached, ${retries} retried`);
+} finally {
+  if (useLangfuse) await shutdownAiTelemetry();
+}
