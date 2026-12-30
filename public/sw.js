@@ -42,11 +42,11 @@ self.addEventListener("activate", (event) => {
 /** Cache a copy of a response, dropping Set-Cookie (the page gets its CSRF
  *  cookie from the live server on API calls and the first network load). */
 async function putInCache(cacheName, request, response) {
-  if (!response || response.status !== 200) return;
+  if (!response || response.status !== 200) return false;
   // Honour the server's cache directives: never persist a response it marked
   // private or no-store (the cache outlives the session).
   const cacheControl = (response.headers.get("cache-control") ?? "").toLowerCase();
-  if (cacheControl.includes("no-store") || cacheControl.includes("private")) return;
+  if (cacheControl.includes("no-store") || cacheControl.includes("private")) return false;
   const copy = response.clone();
   const headers = new Headers(copy.headers);
   headers.delete("set-cookie");
@@ -55,6 +55,10 @@ async function putInCache(cacheName, request, response) {
   headers.delete("content-encoding");
   headers.delete("content-length");
   const cache = await caches.open(cacheName);
+  // Overwriting an existing key doesn't reliably move it to the end of
+  // keys() order; delete first so shell pruning evicts the least recently
+  // stored document rather than the most used one.
+  if (cacheName === SHELL_CACHE) await cache.delete(request);
   await cache.put(
     request,
     new Response(copy.body, {
@@ -64,14 +68,13 @@ async function putInCache(cacheName, request, response) {
     }),
   );
   if (cacheName === SHELL_CACHE) {
-    // keys() is insertion order and each navigation re-puts its document, so
-    // dropping the oldest entries approximates LRU.
     const keys = await cache.keys();
     const excess = keys.length - MAX_SHELL_ENTRIES;
     for (let i = 0; i < excess; i += 1) {
       await cache.delete(keys[i]);
     }
   }
+  return true;
 }
 
 function isHtml(response) {
@@ -102,8 +105,7 @@ async function warmShellAssets(html, linkHeader) {
         if (await caches.match(url)) return true;
         const response = await fetch(url);
         if (!response.ok) return false;
-        await putInCache(ASSET_CACHE, url, response);
-        return true;
+        return await putInCache(ASSET_CACHE, url, response);
       } catch {
         return false;
       }
@@ -147,15 +149,11 @@ async function revalidateShell(request) {
     // longer exists means the cached document is stale/invalid: drop it
     // rather than serving the previous account's page (or a deleted release)
     // on the next launch.
-    if (
-      response.type === "opaqueredirect" ||
-      response.status === 401 ||
-      response.status === 403 ||
-      response.status === 404 ||
-      response.status === 410
-    ) {
+    const authLost =
+      response.type === "opaqueredirect" || response.status === 401 || response.status === 403;
+    if (authLost || response.status === 404 || response.status === 410) {
       const cache = await caches.open(SHELL_CACHE);
-      if (response.status === 401 || response.status === 403) {
+      if (authLost) {
         // Every cached shell may hold the ended session's data: drop them all
         // and reload the live page once (cooldown-guarded).
         const keys = await cache.keys();
@@ -225,7 +223,8 @@ async function handleNavigation(event) {
     return offlineResponse();
   }
 
-  if (response.ok && isHtml(response) && !response.redirected) {
+  const wasRedirected = response.redirected;
+  if (response.ok && isHtml(response) && !wasRedirected) {
     // Warm the build's chunks before storing the shell (as revalidation
     // does), streaming the document to the WebView meanwhile via a clone. A
     // shell cached without its assets can't boot on an offline launch.
@@ -248,6 +247,21 @@ async function handleNavigation(event) {
       .finally(release);
   } else {
     release();
+  }
+  if (wasRedirected) {
+    // A response whose redirect flag is set can't answer a request with
+    // redirect mode "manual" (navigation requests are "manual"): the WebView
+    // turns it into a network error. Re-wrapping clears the flag, and the
+    // decoded body's encoding/length headers are dropped for the same reason
+    // as in putInCache.
+    const headers = new Headers(response.headers);
+    headers.delete("content-encoding");
+    headers.delete("content-length");
+    return new Response(response.body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers,
+    });
   }
   return response;
 }
