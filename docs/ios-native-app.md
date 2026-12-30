@@ -160,7 +160,12 @@ startup care is mostly about keeping that first render light:
   App-Bound Domains, so `capacitor.config.ts` sets
   `ios.limitsNavigationsToAppBoundDomains: true` and
   `scripts/add-listen-shortcut.rb` writes `WKAppBoundDomains` (the host from
-  `server.url` / `OTB_APP_URL`) into the App Info.plist.
+  `server.url` / `OTB_APP_URL`) into the App Info.plist. That restricts
+  main-frame navigation to the app host, which is fine: Capacitor's
+  `WebViewDelegationHandler` cancels top-level/new-window navigations outside
+  `server.url` and opens them in the system browser (all outbound service links
+  are `target="_blank"`), and the embedded player iframes are subframes, which
+  App-Bound Domains don't restrict.
 - **Card-sized artwork.** `domain/artwork.ts` rewrites known CDN artwork URLs
   (Apple Music, Bandcamp, YouTube, Wikimedia, SoundCloud) to 300px thumbnails
   at render time; the 1200px originals stay stored for the release page.

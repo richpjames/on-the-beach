@@ -50,6 +50,10 @@ async function putInCache(cacheName, request, response) {
   const copy = response.clone();
   const headers = new Headers(copy.headers);
   headers.delete("set-cookie");
+  // The body is already decoded and re-measured, so the origin's encoding/length
+  // headers would make the WebView fail to decode or truncate the cached copy.
+  headers.delete("content-encoding");
+  headers.delete("content-length");
   const cache = await caches.open(cacheName);
   await cache.put(
     request,
@@ -135,6 +139,14 @@ function offlineResponse() {
 async function revalidateShell(request) {
   try {
     const response = await fetch(request);
+    // A login redirect (opaqueredirect) or auth failure means a cached
+    // document belongs to a session that has ended: drop it rather than
+    // serving the previous account's page on the next launch.
+    if (response.type === "opaqueredirect" || response.status === 401 || response.status === 403) {
+      const cache = await caches.open(SHELL_CACHE);
+      await cache.delete(request);
+      return;
+    }
     if (response.ok && isHtml(response)) {
       const html = await response.clone().text();
       // Warm the new build's chunks before swapping the shell: if the worker
