@@ -319,7 +319,17 @@ async function cacheFirst(request, event) {
 
   const cached = await caches.match(request).catch(() => undefined);
   if (cached) {
-    release();
+    // Hashed build assets are immutable, but /fonts/ files aren't
+    // content-hashed: serve the cached copy and revalidate in the background
+    // (waitUntil keeps the worker alive for the refresh).
+    if (new URL(request.url).pathname.startsWith("/fonts/")) {
+      void fetch(request)
+        .then((fresh) => (fresh.ok ? putInCache(ASSET_CACHE, request, fresh) : false))
+        .catch(() => undefined)
+        .finally(release);
+    } else {
+      release();
+    }
     return cached;
   }
 
@@ -352,6 +362,16 @@ async function cacheFirst(request, event) {
   return response;
 }
 
+/** Query-bearing navigations (e.g. the Listen action) are never served from
+ *  the shell cache, but still get the offline page if the network fails. */
+async function handleNetworkNavigation(event) {
+  try {
+    return await fetch(event.request);
+  } catch {
+    return offlineResponse();
+  }
+}
+
 self.addEventListener("fetch", (event) => {
   const { request } = event;
   if (request.method !== "GET") return;
@@ -359,13 +379,11 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
 
-  // API responses and query-bearing navigations (deep links, the Listen
-  // action) always hit the network.
+  // API responses always hit the network.
   if (url.pathname.startsWith("/api/")) return;
 
   if (request.mode === "navigate") {
-    if (url.search) return;
-    event.respondWith(handleNavigation(event));
+    event.respondWith(url.search ? handleNetworkNavigation(event) : handleNavigation(event));
     return;
   }
 
