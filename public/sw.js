@@ -15,6 +15,11 @@ const VERSION = "v1";
 const SHELL_CACHE = `otb-shell-${VERSION}`;
 const ASSET_CACHE = `otb-assets-${VERSION}`;
 
+// Marker in the asset cache recording the last stale-shell reload. Guards
+// against reload loops when a hashed asset 404s persistently.
+const STALE_RELOAD_MARKER = new URL("/__otb_stale_reload_marker", self.location.origin).href;
+const STALE_RELOAD_COOLDOWN_MS = 10_000;
+
 // Deliberately no skipWaiting(): activating a new worker while an old page is
 // still open would delete the asset cache it loads lazy chunks from, and those
 // old hashed chunks are gone from the server after a deploy. The new worker
@@ -129,9 +134,15 @@ async function handleNavigation(event) {
 
     const response = await fetch(request);
     if (response.ok && isHtml(response)) {
-      await putInCache(SHELL_CACHE, request, response);
+      // Write the copy in the background (the waitUntil promise keeps the
+      // worker alive); awaiting the cache write here would buffer the whole
+      // document before it starts streaming to the WebView.
+      void putInCache(SHELL_CACHE, request, response)
+        .catch(() => undefined)
+        .finally(release);
+    } else {
+      release();
     }
-    release();
     return response;
   } catch {
     release();
@@ -143,13 +154,24 @@ async function handleNavigation(event) {
 }
 
 /** A hashed asset from a pre-deploy shell is gone after a deploy: clear the
- *  stale shell and reload its windows so they load the new build. Only does
- *  anything when a shell is actually cached, so it can't loop. */
+ *  stale shell and reload its windows so they load the new build. Cooldown-
+ *  guarded so a persistently missing asset can never loop the reloads. */
 async function evictStaleShell() {
-  const cache = await caches.open(SHELL_CACHE);
-  const keys = await cache.keys();
+  const shell = await caches.open(SHELL_CACHE);
+  const keys = await shell.keys();
   if (keys.length === 0) return;
-  await Promise.all(keys.map((key) => cache.delete(key)));
+
+  const assets = await caches.open(ASSET_CACHE);
+  const marker = await assets.match(STALE_RELOAD_MARKER);
+  if (marker) {
+    const lastReload = Number(await marker.text());
+    if (Number.isFinite(lastReload) && Date.now() - lastReload < STALE_RELOAD_COOLDOWN_MS) {
+      return;
+    }
+  }
+  await assets.put(STALE_RELOAD_MARKER, new Response(String(Date.now())));
+
+  await Promise.all(keys.map((key) => shell.delete(key)));
   const clients = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
   await Promise.all(clients.map((client) => client.navigate(client.url).catch(() => undefined)));
 }
@@ -163,7 +185,12 @@ async function cacheFirst(request) {
     await putInCache(ASSET_CACHE, request, response);
     return response;
   }
-  if (response.status === 404 || response.status === 410) {
+  // Only hashed build assets disappear legitimately (on deploy); a missing
+  // upload or font must not evict the shell.
+  if (
+    (response.status === 404 || response.status === 410) &&
+    new URL(request.url).pathname.startsWith("/_app/immutable/")
+  ) {
     await evictStaleShell();
   }
   return response;
