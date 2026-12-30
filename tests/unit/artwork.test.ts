@@ -18,6 +18,15 @@ describe("thumbnailArtworkUrl", () => {
     );
   });
 
+  test("scales Apple artwork proportionally and never upscales", () => {
+    expect(thumbnailArtworkUrl("https://a.mzstatic.com/image/thumb/x/1200x630bb.jpg")).toBe(
+      "https://a.mzstatic.com/image/thumb/x/300x158bb.jpg",
+    );
+    expect(thumbnailArtworkUrl("https://a.mzstatic.com/image/thumb/x/100x100bb.jpg")).toBe(
+      "https://a.mzstatic.com/image/thumb/x/100x100bb.jpg",
+    );
+  });
+
   test("rewrites Bandcamp _10 artwork to the right variant for the size bucket", () => {
     // Bandcamp codes are not ordered by size: _4=300px, _5=700px, _7=150px.
     expect(thumbnailArtworkUrl("https://f4.bcbits.com/img/a998877_10.jpg")).toBe(
