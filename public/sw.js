@@ -146,28 +146,25 @@ async function handleNavigation(event) {
     }),
   );
 
+  // A Cache Storage failure (quota, disabled storage) must never stop the
+  // network path: treat it as a cache miss and fall through to fetch.
+  let cached;
   try {
     const cache = await caches.open(SHELL_CACHE);
-    const cached = await cache.match(request);
+    cached = await cache.match(request);
+  } catch {
+    cached = undefined;
+  }
 
-    if (cached) {
-      // Serve the cached shell right away, refresh it for the next launch.
-      void revalidateShell(request).finally(release);
-      return cached;
-    }
+  if (cached) {
+    // Serve the cached shell right away, refresh it for the next launch.
+    void revalidateShell(request).finally(release);
+    return cached;
+  }
 
-    const response = await fetch(request);
-    if (response.ok && isHtml(response)) {
-      // Write the copy in the background (the waitUntil promise keeps the
-      // worker alive); awaiting the cache write here would buffer the whole
-      // document before it starts streaming to the WebView.
-      void putInCache(SHELL_CACHE, request, response)
-        .catch(() => undefined)
-        .finally(release);
-    } else {
-      release();
-    }
-    return response;
+  let response;
+  try {
+    response = await fetch(request);
   } catch {
     release();
     // Offline and this exact page was never cached: serve a small offline page
@@ -175,6 +172,18 @@ async function handleNavigation(event) {
     // wouldn't match this URL).
     return offlineResponse();
   }
+
+  if (response.ok && isHtml(response)) {
+    // Write the copy in the background (the waitUntil promise keeps the
+    // worker alive); awaiting the cache write here would buffer the whole
+    // document before it starts streaming to the WebView.
+    void putInCache(SHELL_CACHE, request, response)
+      .catch(() => undefined)
+      .finally(release);
+  } else {
+    release();
+  }
+  return response;
 }
 
 /** A hashed asset from a pre-deploy shell is gone after a deploy: clear the
@@ -210,12 +219,14 @@ async function evictStaleShell() {
 }
 
 async function cacheFirst(request) {
-  const cached = await caches.match(request);
+  const cached = await caches.match(request).catch(() => undefined);
   if (cached) return cached;
 
   const response = await fetch(request);
   if (response.ok) {
-    await putInCache(ASSET_CACHE, request, response);
+    // Cache in the background and ignore cache-write failures (e.g. quota):
+    // a storage problem must never break a good network response.
+    void putInCache(ASSET_CACHE, request, response).catch(() => undefined);
     return response;
   }
   // Only hashed build assets disappear legitimately (on deploy); a missing
@@ -224,7 +235,7 @@ async function cacheFirst(request) {
     (response.status === 404 || response.status === 410) &&
     new URL(request.url).pathname.startsWith("/_app/immutable/")
   ) {
-    await evictStaleShell();
+    await evictStaleShell().catch(() => undefined);
   }
   return response;
 }
