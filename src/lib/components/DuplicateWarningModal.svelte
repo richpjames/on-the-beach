@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick } from "svelte";
   import type { MusicItemFull } from "../../../domain/types";
+  import { thumbnailArtworkUrl } from "../../../domain/artwork";
   import type { addFormMachine } from "../../ui/state/add-form-machine";
   import type { MachineHandle } from "../use-machine.svelte";
   import VerticalScrollbar from "./VerticalScrollbar.svelte";
@@ -67,7 +68,7 @@
             {#if item.artwork_url}
               <img
                 class="duplicate-warning__artwork"
-                src={item.artwork_url}
+                src={thumbnailArtworkUrl(item.artwork_url)}
                 alt=""
                 loading="lazy"
               />

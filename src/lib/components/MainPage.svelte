@@ -46,6 +46,8 @@
       items: MusicItemFull[];
       stacks: StackWithCount[];
       stackId: number | null;
+      /** The server capped the SSR item list; the full list arrives on mount. */
+      itemsTruncated?: boolean;
       /** From the root layout — the star scale the pages paint with. */
       rating: RatingSettings;
     };
@@ -67,10 +69,13 @@
   const launchAction = parseLaunchAction(page.url.searchParams);
 
   // The payload only covers the default view of the scope it was loaded for,
-  // so anything else needs a refetch as soon as we hydrate.
+  // so anything else needs a refetch as soon as we hydrate. A truncated SSR
+  // payload (the server caps the document size) also needs the full list.
   // svelte-ignore state_referenced_locally
   const needsListRefresh =
-    initialStackId !== data.stackId || !isDefaultListViewState(initialView, initialStackId);
+    initialStackId !== data.stackId ||
+    !isDefaultListViewState(initialView, initialStackId) ||
+    Boolean(data.itemsTruncated);
   // The view the address bar describes, in the same shape `listHref` builds, so
   // it can key the view cache below.
   // svelte-ignore state_referenced_locally

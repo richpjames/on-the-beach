@@ -17,6 +17,28 @@ import type { MusicItemFull, StackWithCount } from "../../domain/types";
 export const DEFAULT_FILTER = "listened" as const;
 export const STACK_DEFAULT_FILTER: FilterSelection = "all";
 
+/**
+ * How many cards the server renders into the HTML document.
+ *
+ * The full list can run to hundreds of releases; serialising all of them into
+ * both the markup and SvelteKit's hydration payload makes the document
+ * megabytes (slow on a cold mobile-webview launch) and expensive to hydrate.
+ * The server sends the first page instead — enough to fill the window — and
+ * flags the truncation so `MainPage` fetches the complete list from
+ * `/api/music-items` once it has mounted.
+ */
+export const SSR_ITEM_LIMIT = 60;
+
+export function capInitialItems(items: MusicItemFull[]): {
+  items: MusicItemFull[];
+  truncated: boolean;
+} {
+  return {
+    items: items.slice(0, SSR_ITEM_LIMIT),
+    truncated: items.length > SSR_ITEM_LIMIT,
+  };
+}
+
 export async function fetchInitialStacks(): Promise<StackWithCount[]> {
   const rows = await db
     .select({

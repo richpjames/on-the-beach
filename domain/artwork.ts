@@ -1,0 +1,61 @@
+/**
+ * Thumbnail renditions for release artwork.
+ *
+ * Ingest stores full-size cover URLs (Apple Music 1200x1200, Bandcamp _10,
+ * etc.) because the release page and the player want the best-looking cover.
+ * Rendering those originals inside a ~100px list card wastes megabytes on a
+ * cold mobile-webview launch, so known CDN URL shapes are rewritten to a
+ * card-sized variant at render time. Anything unrecognised passes through
+ * untouched.
+ */
+export function thumbnailArtworkUrl(url: string, size = 300): string {
+  if (!url || url.startsWith("/") || url.startsWith("data:")) return url;
+
+  let host: string;
+  try {
+    host = new URL(url).hostname.toLowerCase();
+  } catch {
+    return url;
+  }
+
+  // Apple Music / iTunes artwork: .../1200x1200bb.jpg (also -sr).
+  if (host === "mzstatic.com" || host.endsWith(".mzstatic.com")) {
+    return url.replace(/\/\d+x\d+(bb|sr)\./i, `/${size}x${size}$1.`);
+  }
+
+  // Bandcamp: .../img/a1234567890_10.jpg — size codes 2≈100, 5=300, 7=700, 10=1200.
+  if (host === "bcbits.com" || host.endsWith(".bcbits.com")) {
+    const code = size <= 120 ? "2" : size <= 350 ? "5" : size <= 700 ? "7" : "10";
+    return url.replace(
+      /(\/img\/[^/]+_)(\d+)(\.\w+)(?=$|\?)/,
+      (_match, prefix: string, _current: string, ext: string) => `${prefix}${code}${ext}`,
+    );
+  }
+
+  // YouTube thumbnails: /vi/<id>/maxresdefault.jpg (1280 wide) etc.
+  if (host === "i.ytimg.com" || host === "img.youtube.com") {
+    const variant = size <= 120 ? "default" : size <= 320 ? "mqdefault" : "hqdefault";
+    return url.replace(
+      /\/(default|mqdefault|hqdefault|sddefault|maxresdefault)\.(jpe?g|webp)$/i,
+      `/${variant}.$2`,
+    );
+  }
+
+  // Wikimedia Commons thumbnails: .../thumb/x/xx/File.jpg/1200px-File.jpg.
+  if (host === "upload.wikimedia.org") {
+    return url.replace(/\/(\d+)px-([^/]+)$/, (match, width: string, file: string) =>
+      Number(width) > size ? `/${size}px-${file}` : match,
+    );
+  }
+
+  // SoundCloud artwork: ...-t500x500.jpg.
+  if (host === "sndcdn.com" || host.endsWith(".sndcdn.com")) {
+    return url.replace(
+      /-t(\d+)x(\d+)(\.\w+)/,
+      (match, width: string, height: string, ext: string) =>
+        Math.max(Number(width), Number(height)) > size ? `-t${size}x${size}${ext}` : match,
+    );
+  }
+
+  return url;
+}

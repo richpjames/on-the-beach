@@ -12,6 +12,7 @@
     SourceName,
   } from "../../../domain/types";
   import { parseAppleMusicCatalogUrl, type AppleMusicResource } from "../../../domain/apple-music";
+  import { thumbnailArtworkUrl } from "../../../domain/artwork";
   import { isAtLeastASentence } from "../../../domain/link-sources";
   import { joinNoteEntries } from "../../../domain/note-entries";
   import { catalogueMatchUpdates } from "../../ui/logic/catalogue-match";
@@ -929,10 +930,18 @@
               hereTarget.play();
             }}
           >
-            <img class="release-page__artwork" src={data.artworkUrl} alt="Artwork for {item.title}" />
+            <img
+              class="release-page__artwork"
+              src={thumbnailArtworkUrl(data.artworkUrl, 600)}
+              alt="Artwork for {item.title}"
+            />
           </button>
         {:else}
-          <img class="release-page__artwork" src={data.artworkUrl} alt="Artwork for {item.title}" />
+          <img
+            class="release-page__artwork"
+            src={thumbnailArtworkUrl(data.artworkUrl, 600)}
+            alt="Artwork for {item.title}"
+          />
         {/if}
       {/if}
 
