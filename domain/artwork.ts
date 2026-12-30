@@ -18,9 +18,20 @@ export function thumbnailArtworkUrl(url: string, size = 300): string {
     return url;
   }
 
-  // Apple Music / iTunes artwork: .../1200x1200bb.jpg (also -sr).
+  // Apple Music / iTunes artwork: .../1200x1200bb.jpg (also -sr). Scale
+  // proportionally and only downscale, so non-square renditions aren't
+  // distorted and small originals aren't upscaled.
   if (host === "mzstatic.com" || host.endsWith(".mzstatic.com")) {
-    return url.replace(/\/\d+x\d+(bb|sr)\./i, `/${size}x${size}$1.`);
+    return url.replace(
+      /\/(\d+)x(\d+)(bb|sr)\./i,
+      (match, width: string, height: string, suffix: string) => {
+        const w = Number(width);
+        const h = Number(height);
+        if (Math.max(w, h) <= size) return match;
+        const ratio = size / Math.max(w, h);
+        return `/${Math.max(1, Math.round(w * ratio))}x${Math.max(1, Math.round(h * ratio))}${suffix}.`;
+      },
+    );
   }
 
   // Bandcamp: .../img/a1234567890_10.jpg — the CDN's size codes are not ordered
