@@ -156,7 +156,8 @@ startup care is mostly about keeping that first render light:
   "couldn't refresh the list".
 - **Cached app shell.** `public/sw.js` caches the last-seen HTML and the
   immutable `/_app/immutable/` assets, serving the previous shell instantly and
-  refreshing it in the background. WKWebView only runs service workers for
+  refreshing it in the background. It is only registered inside the Capacitor
+  native shell (not the open web). WKWebView only runs service workers for
   App-Bound Domains, so `capacitor.config.ts` sets
   `ios.limitsNavigationsToAppBoundDomains: true` and
   `scripts/add-listen-shortcut.rb` writes `WKAppBoundDomains` (the host from
