@@ -24,13 +24,20 @@ export const STACK_DEFAULT_FILTER: FilterSelection = "all";
  * both the markup and SvelteKit's hydration payload makes the document
  * megabytes (slow on a cold mobile-webview launch) and expensive to hydrate.
  * The server sends the first page instead — enough to fill the window — and
- * `MainPage` refreshes the complete list from `/api/music-items` once it has
- * mounted.
+ * flags the truncation so `MainPage` refreshes the complete list from
+ * `/api/music-items` once it has mounted (and can tell the user if that
+ * refresh fails, e.g. on an offline launch of a cached shell).
  */
 export const SSR_ITEM_LIMIT = 60;
 
-export function capInitialItems(items: MusicItemFull[]): MusicItemFull[] {
-  return items.slice(0, SSR_ITEM_LIMIT);
+export function capInitialItems(items: MusicItemFull[]): {
+  items: MusicItemFull[];
+  truncated: boolean;
+} {
+  return {
+    items: items.slice(0, SSR_ITEM_LIMIT),
+    truncated: items.length > SSR_ITEM_LIMIT,
+  };
 }
 
 export async function fetchInitialStacks(): Promise<StackWithCount[]> {

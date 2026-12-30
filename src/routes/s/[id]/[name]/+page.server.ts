@@ -13,9 +13,12 @@ export const load: PageServerLoad = async ({ params }) => {
     fetchInitialItems(validStackId),
     fetchInitialStacks(),
   ]);
+  const { items, truncated } = capInitialItems(allItems);
+
   return {
-    items: capInitialItems(allItems),
+    items,
     stacks,
     stackId: validStackId,
+    itemsTruncated: truncated,
   };
 };

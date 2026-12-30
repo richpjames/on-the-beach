@@ -7,10 +7,12 @@ import {
 
 export const load: PageServerLoad = async () => {
   const [allItems, stacks] = await Promise.all([fetchInitialItems(null), fetchInitialStacks()]);
+  const { items, truncated } = capInitialItems(allItems);
 
   return {
-    items: capInitialItems(allItems),
+    items,
     stacks,
     stackId: null,
+    itemsTruncated: truncated,
   };
 };
