@@ -15,10 +15,10 @@ const VERSION = "v1";
 const SHELL_CACHE = `otb-shell-${VERSION}`;
 const ASSET_CACHE = `otb-assets-${VERSION}`;
 
-self.addEventListener("install", () => {
-  // Activate the new worker immediately instead of waiting for existing tabs.
-  self.skipWaiting();
-});
+// Deliberately no skipWaiting(): activating a new worker while an old page is
+// still open would delete the asset cache it loads lazy chunks from, and those
+// old hashed chunks are gone from the server after a deploy. The new worker
+// takes over once the app is closed, i.e. on the next cold launch.
 
 self.addEventListener("activate", (event) => {
   event.waitUntil(
@@ -35,6 +35,10 @@ self.addEventListener("activate", (event) => {
  *  cookie from the live server on API calls and the first network load). */
 async function putInCache(cacheName, request, response) {
   if (!response || response.status !== 200) return;
+  // Honour the server's cache directives: never persist a response it marked
+  // private or no-store (the cache outlives the session).
+  const cacheControl = (response.headers.get("cache-control") ?? "").toLowerCase();
+  if (cacheControl.includes("no-store") || cacheControl.includes("private")) return;
   const copy = response.clone();
   const headers = new Headers(copy.headers);
   headers.delete("set-cookie");
@@ -59,6 +63,34 @@ function isCacheableAsset(url) {
     url.pathname.startsWith("/fonts/") ||
     url.pathname.startsWith("/uploads/")
   );
+}
+
+const OFFLINE_HTML = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>On The Beach — Offline</title>
+<style>
+  html { background: #008080; font-family: Tahoma, "MS Sans Serif", Arial, sans-serif; }
+  body { margin: 24px auto; padding: 16px; max-width: 420px; background: #f6f6f6; color: #29339b; border: 2px solid; border-color: #ffffff #808080 #808080 #ffffff; }
+  h1 { margin: 0 0 8px; font-size: 16px; }
+  p { margin: 0 0 12px; font-size: 12px; }
+  a { color: #006686; }
+</style>
+</head>
+<body>
+  <h1>On The Beach</h1>
+  <p>This page isn't available offline yet. Open the home screen to see your last saved list.</p>
+  <p><a href="/">Go to the home screen</a></p>
+</body>
+</html>`;
+
+function offlineResponse() {
+  return new Response(OFFLINE_HTML, {
+    status: 503,
+    headers: { "content-type": "text/html; charset=utf-8" },
+  });
 }
 
 async function revalidateShell(request) {
@@ -90,14 +122,10 @@ async function handleNavigation(event) {
     }
     return response;
   } catch {
-    // Offline and this exact page was never cached — fall back to the home
-    // shell so the app still opens to something useful.
-    const fallback = await cache.match("/");
-    if (fallback) return fallback;
-    return new Response("Offline", {
-      status: 503,
-      headers: { "content-type": "text/plain; charset=utf-8" },
-    });
+    // Offline and this exact page was never cached: serve a small offline page
+    // instead of reusing another route's cached HTML (whose hydration payload
+    // wouldn't match this URL).
+    return offlineResponse();
   }
 }
 

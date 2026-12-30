@@ -24,9 +24,13 @@ describe("thumbnailArtworkUrl", () => {
     );
   });
 
-  test("rewrites large YouTube thumbnails to mqdefault", () => {
+  test("rewrites large YouTube thumbnails to mqdefault for cards only", () => {
     expect(thumbnailArtworkUrl("https://i.ytimg.com/vi/dQw4w9WgXcQ/maxresdefault.jpg")).toBe(
       "https://i.ytimg.com/vi/dQw4w9WgXcQ/mqdefault.jpg",
+    );
+    // Larger sizes keep the original 16:9 variant (hqdefault has baked-in bars).
+    expect(thumbnailArtworkUrl("https://i.ytimg.com/vi/dQw4w9WgXcQ/maxresdefault.jpg", 600)).toBe(
+      "https://i.ytimg.com/vi/dQw4w9WgXcQ/maxresdefault.jpg",
     );
   });
 
