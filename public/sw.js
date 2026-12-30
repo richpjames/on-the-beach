@@ -19,6 +19,9 @@ const ASSET_CACHE = `otb-assets-${VERSION}`;
 // against reload loops when a hashed asset 404s persistently.
 const STALE_RELOAD_MARKER = new URL("/__otb_stale_reload_marker", self.location.origin).href;
 const STALE_RELOAD_COOLDOWN_MS = 10_000;
+// One cached HTML document per visited route; cap the total so browsing
+// history can't grow the shell cache until quota errors disable caching.
+const MAX_SHELL_ENTRIES = 20;
 
 // Deliberately no skipWaiting(): activating a new worker while an old page is
 // still open would delete the asset cache it loads lazy chunks from, and those
@@ -56,6 +59,15 @@ async function putInCache(cacheName, request, response) {
       headers,
     }),
   );
+  if (cacheName === SHELL_CACHE) {
+    // keys() is insertion order and each navigation re-puts its document, so
+    // dropping the oldest entries approximates LRU.
+    const keys = await cache.keys();
+    const excess = keys.length - MAX_SHELL_ENTRIES;
+    for (let i = 0; i < excess; i += 1) {
+      await cache.delete(keys[i]);
+    }
+  }
 }
 
 function isHtml(response) {
@@ -218,17 +230,39 @@ async function evictStaleShell() {
   await Promise.all(clients.map((client) => client.navigate(client.url).catch(() => undefined)));
 }
 
-async function cacheFirst(request) {
-  const cached = await caches.match(request).catch(() => undefined);
-  if (cached) return cached;
+async function cacheFirst(request, event) {
+  // Keep the worker alive for the background cache write even after
+  // respondWith resolves; waitUntil must be registered before any await.
+  let release = () => {};
+  event.waitUntil(
+    new Promise((resolve) => {
+      release = resolve;
+    }),
+  );
 
-  const response = await fetch(request);
+  const cached = await caches.match(request).catch(() => undefined);
+  if (cached) {
+    release();
+    return cached;
+  }
+
+  let response;
+  try {
+    response = await fetch(request);
+  } catch (error) {
+    release();
+    throw error;
+  }
+
   if (response.ok) {
     // Cache in the background and ignore cache-write failures (e.g. quota):
     // a storage problem must never break a good network response.
-    void putInCache(ASSET_CACHE, request, response).catch(() => undefined);
+    void putInCache(ASSET_CACHE, request, response)
+      .catch(() => undefined)
+      .finally(release);
     return response;
   }
+
   // Only hashed build assets disappear legitimately (on deploy); a missing
   // upload or font must not evict the shell.
   if (
@@ -237,6 +271,7 @@ async function cacheFirst(request) {
   ) {
     await evictStaleShell().catch(() => undefined);
   }
+  release();
   return response;
 }
 
@@ -258,6 +293,6 @@ self.addEventListener("fetch", (event) => {
   }
 
   if (isCacheableAsset(url)) {
-    event.respondWith(cacheFirst(request));
+    event.respondWith(cacheFirst(request, event));
   }
 });
