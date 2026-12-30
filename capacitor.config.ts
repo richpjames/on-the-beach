@@ -36,9 +36,15 @@ const config: CapacitorConfig = {
     // network; src/ui/logic/native-shell.ts calls SplashScreen.hide() once the
     // app has mounted and painted its first frame. Background matches the
     // splash artwork generated from assets/logo.png.
+    //
+    // launchShowDuration must be non-zero for the plugin to show the splash at
+    // all (0 returns early), and launchAutoHide bounds it: if the live page
+    // never mounts (first launch offline, server unreachable, failed chunk),
+    // the splash still lifts instead of hanging forever. Eight seconds is long
+    // enough for a slow cold load, short enough not to trap the user.
     SplashScreen: {
-      launchAutoHide: false,
-      launchShowDuration: 0,
+      launchAutoHide: true,
+      launchShowDuration: 8000,
       backgroundColor: "#ffffff",
       showSpinner: false,
     },

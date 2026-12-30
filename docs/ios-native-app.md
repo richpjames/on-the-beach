@@ -145,9 +145,11 @@ startup care is mostly about keeping that first render light:
   preloaded from `src/app.html`, instead of a render-blocking third-party
   stylesheet.
 - **Capped SSR list.** `/` and `/s/:id/:name` render only the first
-  `SSR_ITEM_LIMIT` (60) cards into the HTML; `MainPage` refetches the full list
-  from `/api/music-items` after hydration when the payload was truncated. This
-  keeps the document and hydration payload small regardless of library size.
+  `SSR_ITEM_LIMIT` (60) cards into the HTML. On every mount `APP_READY` bumps the
+  list and stack versions so `MainPage` refetches the full list from
+  `/api/music-items` after hydration — that keeps the document and hydration
+  payload small regardless of library size and lets a cached shell catch up
+  with changes made while the app was closed.
 - **Cached app shell.** `public/sw.js` caches the last-seen HTML and the
   immutable `/_app/immutable/` assets, serving the previous shell instantly and
   refreshing it in the background. WKWebView only runs service workers for
@@ -159,10 +161,11 @@ startup care is mostly about keeping that first render light:
   (Apple Music, Bandcamp, YouTube, Wikimedia, SoundCloud) to 300px thumbnails
   at render time; the 1200px originals stay stored for the release page.
 - **Splash screen.** `@capacitor/splash-screen` holds the launch screen
-  (`launchAutoHide: false`, white background matching the generated splash)
-  until the web app mounts and paints its first frame, then
-  `src/ui/logic/native-shell.ts` calls `SplashScreen.hide()` — no black WebView
-  gap while the page loads.
+  (`launchShowDuration: 8000`, `launchAutoHide: true`, white background matching
+  the generated splash) until the web app mounts and paints its first frame,
+  then `src/ui/logic/native-shell.ts` calls `SplashScreen.hide()` — no black
+  WebView gap while the page loads. The auto-hide timeout is the fallback for a
+  page that never mounts (e.g. first launch offline), so the splash can't hang.
 
 ## What lives in the repo vs. what's generated
 
