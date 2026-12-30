@@ -145,12 +145,19 @@ function offlineResponse() {
 async function revalidateShell(request) {
   try {
     const response = await fetch(request);
-    // A login redirect (opaqueredirect), auth failure, or a page that no
-    // longer exists means the cached document is stale/invalid: drop it
-    // rather than serving the previous account's page (or a deleted release)
-    // on the next launch.
-    const authLost =
-      response.type === "opaqueredirect" || response.status === 401 || response.status === 403;
+    // Navigation requests use redirect: "manual", so any 3xx arrives as an
+    // opaqueredirect. A redirect (canonical slug, trailing slash, login) is
+    // not proof the session ended: just drop this route's cached entry —
+    // wiping every shell or reloading here would destroy the offline cache.
+    if (response.type === "opaqueredirect") {
+      const cache = await caches.open(SHELL_CACHE);
+      await cache.delete(request);
+      return;
+    }
+    // An auth failure or a page that no longer exists means the cached
+    // document is invalid: drop it rather than serving the previous account's
+    // page (or a deleted release) on the next launch.
+    const authLost = response.status === 401 || response.status === 403;
     if (authLost || response.status === 404 || response.status === 410) {
       const cache = await caches.open(SHELL_CACHE);
       if (authLost) {
@@ -164,7 +171,7 @@ async function revalidateShell(request) {
       }
       return;
     }
-    if (response.ok && isHtml(response) && !response.redirected) {
+    if (response.ok && isHtml(response)) {
       const html = await response.clone().text();
       // Warm the new build's chunks before swapping the shell: if the worker
       // is killed mid-warm or an asset can't be fetched, keep the previous
@@ -210,11 +217,13 @@ async function handleNavigation(event) {
 
   let response;
   try {
-    // Navigation requests arrive with redirect: "manual", which turns a 3xx
-    // into an opaqueredirect the browser won't follow when returned from
-    // respondWith. Follow redirects explicitly so logins/canonical redirects
-    // reach their destination.
-    response = await fetch(request, { redirect: "follow" });
+    // Pass the navigation response through as-is. Navigation requests carry
+    // redirect: "manual"; returning fetch's response directly lets the browser
+    // follow a 3xx itself and land on the redirect's real URL. Forcing
+    // redirect: "follow" here would serve the destination's HTML at the old
+    // URL (a SvelteKit hydration mismatch). opaqueredirect is not ok, so it's
+    // never cached below.
+    response = await fetch(request);
   } catch {
     release();
     // Offline and this exact page was never cached: serve a small offline page
@@ -223,8 +232,7 @@ async function handleNavigation(event) {
     return offlineResponse();
   }
 
-  const wasRedirected = response.redirected;
-  if (response.ok && isHtml(response) && !wasRedirected) {
+  if (response.ok && isHtml(response)) {
     // Warm the build's chunks before storing the shell (as revalidation
     // does), streaming the document to the WebView meanwhile via a clone. A
     // shell cached without its assets can't boot on an offline launch.
@@ -247,21 +255,6 @@ async function handleNavigation(event) {
       .finally(release);
   } else {
     release();
-  }
-  if (wasRedirected) {
-    // A response whose redirect flag is set can't answer a request with
-    // redirect mode "manual" (navigation requests are "manual"): the WebView
-    // turns it into a network error. Re-wrapping clears the flag, and the
-    // decoded body's encoding/length headers are dropped for the same reason
-    // as in putInCache.
-    const headers = new Headers(response.headers);
-    headers.delete("content-encoding");
-    headers.delete("content-length");
-    return new Response(response.body, {
-      status: response.status,
-      statusText: response.statusText,
-      headers,
-    });
   }
   return response;
 }
