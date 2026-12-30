@@ -55,19 +55,25 @@ async function putInCache(cacheName, request, response) {
   headers.delete("content-encoding");
   headers.delete("content-length");
   const cache = await caches.open(cacheName);
-  // Overwriting an existing key doesn't reliably move it to the end of
-  // keys() order; delete first so shell pruning evicts the least recently
-  // stored document rather than the most used one.
-  if (cacheName === SHELL_CACHE) await cache.delete(request);
-  await cache.put(
-    request,
+  const makeEntry = () =>
     new Response(copy.body, {
       status: copy.status,
       statusText: copy.statusText,
       headers,
-    }),
-  );
+    });
   if (cacheName === SHELL_CACHE) {
+    // Overwriting an existing key doesn't reliably move it to the end of
+    // keys() order; delete first so shell pruning evicts the least recently
+    // stored document. Keep the previous entry to restore if the write fails
+    // (e.g. quota), so a failed write doesn't destroy the offline copy.
+    const previous = await cache.match(request);
+    await cache.delete(request);
+    try {
+      await cache.put(request, makeEntry());
+    } catch (error) {
+      if (previous) await cache.put(request, previous).catch(() => undefined);
+      throw error;
+    }
     const keys = await cache.keys();
     const homeHref = new URL("/", self.location.origin).href;
     let excess = keys.length - MAX_SHELL_ENTRIES;
@@ -78,6 +84,8 @@ async function putInCache(cacheName, request, response) {
       await cache.delete(key);
       excess -= 1;
     }
+  } else {
+    await cache.put(request, makeEntry());
   }
   return true;
 }
@@ -116,7 +124,9 @@ async function warmShellAssets(html, linkHeader) {
       }
     }),
   );
-  return results.every(Boolean);
+  // No referenced assets means this isn't the app shell (a login, error or
+  // maintenance page served with 200): never store it as the offline entry point.
+  return paths.size > 0 && results.every(Boolean);
 }
 
 const OFFLINE_HTML = `<!doctype html>
