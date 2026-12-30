@@ -33,7 +33,11 @@ self.addEventListener("activate", (event) => {
     (async () => {
       const keep = new Set([SHELL_CACHE, ASSET_CACHE]);
       const keys = await caches.keys();
-      await Promise.all(keys.filter((key) => !keep.has(key)).map((key) => caches.delete(key)));
+      await Promise.all(
+        keys
+          .filter((key) => key.startsWith("otb-") && !keep.has(key))
+          .map((key) => caches.delete(key)),
+      );
       await self.clients.claim();
     })(),
   );
