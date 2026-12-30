@@ -135,6 +135,35 @@ iOS share sheet ──► ShareExtension compose form ──┬─► POST /api/
                                                         (one per image)           (scanned + filed)
 ```
 
+## Startup performance
+
+Because the shell loads the live site over the network on every cold launch,
+startup care is mostly about keeping that first render light:
+
+- **Self-hosted fonts.** VT323 and Share Tech Mono (latin woff2, in
+  `public/fonts/`) are declared via `@font-face` in `src/styles/main.css` and
+  preloaded from `src/app.html`, instead of a render-blocking third-party
+  stylesheet.
+- **Capped SSR list.** `/` and `/s/:id/:name` render only the first
+  `SSR_ITEM_LIMIT` (60) cards into the HTML; `MainPage` refetches the full list
+  from `/api/music-items` after hydration when the payload was truncated. This
+  keeps the document and hydration payload small regardless of library size.
+- **Cached app shell.** `public/sw.js` caches the last-seen HTML and the
+  immutable `/_app/immutable/` assets, serving the previous shell instantly and
+  refreshing it in the background. WKWebView only runs service workers for
+  App-Bound Domains, so `capacitor.config.ts` sets
+  `ios.limitsNavigationsToAppBoundDomains: true` and
+  `scripts/add-listen-shortcut.rb` writes `WKAppBoundDomains` (the host from
+  `server.url` / `OTB_APP_URL`) into the App Info.plist.
+- **Card-sized artwork.** `domain/artwork.ts` rewrites known CDN artwork URLs
+  (Apple Music, Bandcamp, YouTube, Wikimedia, SoundCloud) to 300px thumbnails
+  at render time; the 1200px originals stay stored for the release page.
+- **Splash screen.** `@capacitor/splash-screen` holds the launch screen
+  (`launchAutoHide: false`, white background matching the generated splash)
+  until the web app mounts and paints its first frame, then
+  `src/ui/logic/native-shell.ts` calls `SplashScreen.hide()` — no black WebView
+  gap while the page loads.
+
 ## What lives in the repo vs. what's generated
 
 | Path                              | Source of truth | Committed? |

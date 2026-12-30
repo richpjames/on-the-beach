@@ -1,3 +1,23 @@
+/* ── Self-hosted webfonts ──
+   Latin subsets of VT323 and Share Tech Mono (both SIL Open Font License).
+   They live in public/fonts/ and are preloaded from app.html, so the first
+   paint no longer waits on a third-party font stylesheet. */
+@font-face {
+  font-family: "Share Tech Mono";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("/fonts/share-tech-mono-latin-400.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "VT323";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("/fonts/vt323-latin-400.woff2") format("woff2");
+}
+
 * {
   box-sizing: border-box;
   margin: 0;

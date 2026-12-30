@@ -3,6 +3,7 @@
   import { tick } from "svelte";
   import type { ListenStatus, MusicItemFull, StackWithCount } from "../../../domain/types";
   import type { RatingSettings } from "../../../app/settings";
+  import { thumbnailArtworkUrl } from "../../../domain/artwork";
   import { buildReleaseHref } from "../../ui/logic/list-url";
   import { STATUS_LABELS } from "../../ui/logic/status";
   import { api } from "../api";
@@ -147,7 +148,7 @@
     {#if item.artwork_url}
       <img
         class="music-card__artwork music-card__artwork--link"
-        src={item.artwork_url}
+        src={thumbnailArtworkUrl(item.artwork_url)}
         alt="Artwork for {item.title}"
         loading="lazy"
         decoding="async"

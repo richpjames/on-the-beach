@@ -36,6 +36,7 @@
 # Requires the `xcodeproj` gem (`gem install xcodeproj`) — same as the share
 # extension script (see docs/ios-native-app.md and .github/workflows/ios-build.yml).
 
+require "uri"
 require "xcodeproj"
 
 # --- Paths -------------------------------------------------------------------
@@ -58,6 +59,13 @@ MIC_USAGE_DESCRIPTION =
   "On The Beach listens to what's playing so it can name the release and add it to your list."
 CAMERA_USAGE_DESCRIPTION =
   "On The Beach photographs a release cover so it can look the release up and add it to your list."
+# The origin the shell loads (capacitor.config.ts server.url). WKAppBoundDomains
+# must name its host: WKWebView only enables service workers (public/sw.js, the
+# app-shell cache) for App-Bound Domains, and the matching
+# `limitsNavigationsToAppBoundDomains` flag is set in capacitor.config.ts.
+# Honours the same OTB_APP_URL override so a staging build keeps working.
+APP_URL = ENV.fetch("OTB_APP_URL", "https://onthebeach.ricojam.es")
+APP_HOST = URI.parse(APP_URL).host || "onthebeach.ricojam.es"
 
 def die(message)
   warn "add-listen-shortcut: #{message}"
@@ -131,6 +139,11 @@ plist["NSCameraUsageDescription"] = CAMERA_USAGE_DESCRIPTION
 #    plain HTTPS (Apple's exempt crypto), so declare that once here instead of
 #    answering the question in App Store Connect for every uploaded build.
 plist["ITSAppUsesNonExemptEncryption"] = false
+
+# 5. App-Bound Domains. Required for WKWebView service workers (the app-shell
+#    cache in public/sw.js); keep in step with
+#    `ios.limitsNavigationsToAppBoundDomains` in capacitor.config.ts.
+plist["WKAppBoundDomains"] = [APP_HOST]
 
 Xcodeproj::Plist.write_to_path(plist, APP_INFO_PLIST)
 

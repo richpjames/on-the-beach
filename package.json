@@ -49,6 +49,7 @@
     "@ai-sdk/anthropic": "^4.0.115",
     "@ai-sdk/mistral": "^4.0.95",
     "@ai-sdk/openai-compatible": "^3.0.100",
+    "@capacitor/splash-screen": "^6",
     "@langfuse/otel": "^6.2.0",
     "@langfuse/tracing": "^6.2.0",
     "@langfuse/vercel-ai-sdk": "^6.2.0",

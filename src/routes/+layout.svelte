@@ -1,15 +1,29 @@
 <script lang="ts">
+  import { onMount } from "svelte";
   import "../styles/design-system.css";
   import "../styles/main.css";
   import { page } from "$app/state";
   import PlayerWindow from "$lib/components/PlayerWindow.svelte";
   import QueueWindow from "$lib/components/QueueWindow.svelte";
   import Taskbar from "$lib/components/Taskbar.svelte";
+  import { registerServiceWorker } from "../ui/logic/service-worker";
+  import { hideNativeSplash } from "../ui/logic/native-shell";
 
   let { children } = $props();
 
   const isReleasePage = $derived(page.route.id === "/r/[id]");
   const backdropUrl = $derived((page.data.backdropUrl as string | undefined) ?? null);
+
+  onMount(() => {
+    registerServiceWorker();
+    // Hide the native splash after the first painted frame (two rAFs) so it
+    // never lifts onto an empty WebView.
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        void hideNativeSplash();
+      });
+    });
+  });
 
   // The SSR body class comes from the handle hook; this keeps it in sync
   // across client-side navigation.

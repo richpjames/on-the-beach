@@ -102,6 +102,19 @@ describe("main page SSR data: /", () => {
     expect(actor.getSnapshot().context.currentStack).toBeNull();
     actor.stop();
   });
+
+  test("caps the SSR item list and flags truncation", async () => {
+    const { capInitialItems, SSR_ITEM_LIMIT } = await import("../../app/queries/main-page-data.ts");
+
+    const long = Array.from({ length: SSR_ITEM_LIMIT + 5 }, (_, i) => ({ id: i + 1 }));
+    const capped = capInitialItems(long as never);
+    expect(capped.items).toHaveLength(SSR_ITEM_LIMIT);
+    expect(capped.truncated).toBe(true);
+
+    const short = capInitialItems(long.slice(0, 3) as never);
+    expect(short.items).toHaveLength(3);
+    expect(short.truncated).toBe(false);
+  });
 });
 
 describe("main page SSR data: /s/:id/:name", () => {

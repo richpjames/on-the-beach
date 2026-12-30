@@ -25,6 +25,23 @@ const config: CapacitorConfig = {
   ios: {
     // Match the app's dark retro chrome so the status bar area doesn't flash white.
     backgroundColor: "#000000",
+    // WKWebView only allows service workers (the app-shell cache in
+    // public/sw.js) when navigation is limited to App-Bound Domains. The
+    // matching WKAppBoundDomains Info.plist key is written by
+    // scripts/add-listen-shortcut.rb.
+    limitsNavigationsToAppBoundDomains: true,
+  },
+  plugins: {
+    // Hold the native splash screen while the live page loads over the
+    // network; src/ui/logic/native-shell.ts calls SplashScreen.hide() once the
+    // app has mounted and painted its first frame. Background matches the
+    // splash artwork generated from assets/logo.png.
+    SplashScreen: {
+      launchAutoHide: false,
+      launchShowDuration: 0,
+      backgroundColor: "#ffffff",
+      showSpinner: false,
+    },
   },
 };
 
