@@ -1,9 +1,9 @@
 /* ── Self-hosted webfonts ──
    VT323 and Share Tech Mono (both SIL Open Font License). Files live in
    public/fonts/; the latin subsets are preloaded from app.html so the first
-   paint no longer waits on a third-party font stylesheet. latin-ext and
-   vietnamese load on demand via their unicode-range, matching the subsets
-   the Google Fonts stylesheet used to serve. */
+   paint no longer waits on a third-party font stylesheet. VT323's latin-ext
+   and vietnamese subsets load on demand via their unicode-range, matching the
+   subsets Google Fonts served; Share Tech Mono only ships a latin subset. */
 @font-face {
   font-family: "Share Tech Mono";
   font-style: normal;
