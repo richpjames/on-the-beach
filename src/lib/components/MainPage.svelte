@@ -110,11 +110,11 @@
   // svelte-ignore state_referenced_locally
   let items = $state(rememberedItems ?? data.items);
   // True while the items on screen are the capped SSR payload (cleared by the
-  // first successful refresh), so a failed refresh only shows the partial-list
-  // notice when the displayed list really is incomplete.
+  // first successful refresh), so a failed refresh can say whether the list is
+  // incomplete or just not refreshed.
   // svelte-ignore state_referenced_locally
   let itemsCapped = $state(Boolean(data.itemsTruncated) && !rememberedItems);
-  let listPartial = $state(false);
+  let listRefreshFailed = $state(false);
   let childStacks = $state<Array<{ id: number; name: string; item_count: number }>>([]);
 
   let suggestions = $state<ItemSuggestion[]>([]);
@@ -226,13 +226,13 @@
       items = result.items;
       itemsHref = href;
       itemsCapped = false;
-      listPartial = false;
+      listRefreshFailed = false;
     } catch (error) {
       // A superseded fetch aborting is expected. A real failure keeps the
-      // current items on screen; when those items are still the capped SSR
-      // payload the list is incomplete, so flag it for the retry notice.
+      // current items on screen and flags the retry notice — the message
+      // distinguishes a capped, incomplete list from stale-but-complete items.
       if (controller.signal.aborted) return;
-      listPartial = itemsCapped;
+      listRefreshFailed = true;
       console.error("Failed to refresh list:", error);
     }
   }
@@ -635,10 +635,16 @@
     onPickRandom={pickRandom}
   />
 
-  {#if listPartial}
-    <div class="list-partial" role="status">
-      <span>Showing the first {items.length} releases — couldn't load the rest.</span>
-      <button type="button" class="btn list-partial__retry" onclick={() => void refreshList()}>
+  {#if listRefreshFailed}
+    <div class="list-notice" role="status">
+      <span>
+        {#if itemsCapped}
+          Showing the first {items.length} releases — couldn't load the rest.
+        {:else}
+          Couldn't refresh the list.
+        {/if}
+      </span>
+      <button type="button" class="btn list-notice__retry" onclick={() => void refreshList()}>
         Retry
       </button>
     </div>

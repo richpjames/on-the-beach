@@ -150,9 +150,10 @@ startup care is mostly about keeping that first render light:
   list and stack versions so `MainPage` refetches the full list from
   `/api/music-items` after hydration — that keeps the document and hydration
   payload small regardless of library size and lets a cached shell catch up
-  with changes made while the app was closed. If that refresh fails while the
-  payload was capped (e.g. offline launch of a cached shell), the list shows a
-  "showing the first 60 releases" notice with a Retry button.
+  with changes made while the app was closed. If that refresh fails the list
+  shows a notice with a Retry button — "showing the first 60 releases, couldn't
+  load the rest" when the displayed items are the capped payload, otherwise
+  "couldn't refresh the list".
 - **Cached app shell.** `public/sw.js` caches the last-seen HTML and the
   immutable `/_app/immutable/` assets, serving the previous shell instantly and
   refreshing it in the background. WKWebView only runs service workers for

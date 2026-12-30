@@ -106,27 +106,52 @@ async function revalidateShell(request) {
 
 async function handleNavigation(event) {
   const { request } = event;
-  const cache = await caches.open(SHELL_CACHE);
-  const cached = await cache.match(request);
 
-  if (cached) {
-    // Serve the cached shell right away, refresh it in the background.
-    event.waitUntil(revalidateShell(request));
-    return cached;
-  }
+  // waitUntil must be called while the fetch event is still being dispatched
+  // (before the first await) or it throws InvalidStateError. Hold it open with
+  // a deferred promise and settle it when the work below finishes.
+  let release = () => {};
+  event.waitUntil(
+    new Promise((resolve) => {
+      release = resolve;
+    }),
+  );
 
   try {
+    const cache = await caches.open(SHELL_CACHE);
+    const cached = await cache.match(request);
+
+    if (cached) {
+      // Serve the cached shell right away, refresh it for the next launch.
+      void revalidateShell(request).finally(release);
+      return cached;
+    }
+
     const response = await fetch(request);
     if (response.ok && isHtml(response)) {
       await putInCache(SHELL_CACHE, request, response);
     }
+    release();
     return response;
   } catch {
+    release();
     // Offline and this exact page was never cached: serve a small offline page
     // instead of reusing another route's cached HTML (whose hydration payload
     // wouldn't match this URL).
     return offlineResponse();
   }
+}
+
+/** A hashed asset from a pre-deploy shell is gone after a deploy: clear the
+ *  stale shell and reload its windows so they load the new build. Only does
+ *  anything when a shell is actually cached, so it can't loop. */
+async function evictStaleShell() {
+  const cache = await caches.open(SHELL_CACHE);
+  const keys = await cache.keys();
+  if (keys.length === 0) return;
+  await Promise.all(keys.map((key) => cache.delete(key)));
+  const clients = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+  await Promise.all(clients.map((client) => client.navigate(client.url).catch(() => undefined)));
 }
 
 async function cacheFirst(request) {
@@ -136,6 +161,10 @@ async function cacheFirst(request) {
   const response = await fetch(request);
   if (response.ok) {
     await putInCache(ASSET_CACHE, request, response);
+    return response;
+  }
+  if (response.status === 404 || response.status === 410) {
+    await evictStaleShell();
   }
   return response;
 }

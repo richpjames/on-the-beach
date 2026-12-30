@@ -177,9 +177,9 @@ textarea {
   --taskbar-clearance: calc(var(--taskbar-height) + var(--safe-bottom));
 }
 
-/* Partial-list notice: a capped SSR shell whose refresh failed (offline).
-   Warning ink on foam is the design system's 5.7:1 warning pairing. */
-.list-partial {
+/* List refresh failure notice (offline / failed request). Warning ink on foam
+   is the design system's 5.7:1 warning pairing. */
+.list-notice {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -194,12 +194,12 @@ textarea {
   font-size: var(--text-xs);
 }
 
-.list-partial__retry {
+.list-notice__retry {
   flex-shrink: 0;
 }
 
 @media (max-width: 520px) {
-  .list-partial {
+  .list-notice {
     flex-wrap: wrap;
   }
 }
