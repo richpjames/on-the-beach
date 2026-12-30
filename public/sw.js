@@ -62,11 +62,33 @@ function isHtml(response) {
   return (response.headers.get("content-type") ?? "").includes("text/html");
 }
 
+// Uploads already carry immutable Cache-Control and are served by the browser
+// HTTP cache, so the SW only holds build assets and fonts (bounded by pruning).
 function isCacheableAsset(url) {
-  return (
-    url.pathname.startsWith("/_app/immutable/") ||
-    url.pathname.startsWith("/fonts/") ||
-    url.pathname.startsWith("/uploads/")
+  return url.pathname.startsWith("/_app/immutable/") || url.pathname.startsWith("/fonts/");
+}
+
+const ASSET_PATH_PATTERN =
+  /\/_app\/immutable\/[A-Za-z0-9/._-]+\.(?:js|css)|\/fonts\/[A-Za-z0-9/._-]+\.woff2/g;
+
+/** Fetch and cache the assets a newly cached HTML document references, so that
+ *  launching the new shell offline (after a deploy) doesn't miss its chunks. */
+async function warmShellAssets(html, linkHeader) {
+  const paths = new Set();
+  for (const match of `${html} ${linkHeader}`.matchAll(ASSET_PATH_PATTERN)) {
+    paths.add(match[0]);
+  }
+  await Promise.all(
+    [...paths].map(async (path) => {
+      const url = new URL(path, self.location.origin).href;
+      try {
+        if (await caches.match(url)) return;
+        const response = await fetch(url);
+        if (response.ok) await putInCache(ASSET_CACHE, url, response);
+      } catch {
+        // Best-effort: the page itself will still fetch what it needs online.
+      }
+    }),
   );
 }
 
@@ -102,7 +124,9 @@ async function revalidateShell(request) {
   try {
     const response = await fetch(request);
     if (response.ok && isHtml(response)) {
+      const html = await response.clone().text();
       await putInCache(SHELL_CACHE, request, response);
+      await warmShellAssets(html, response.headers.get("link") ?? "");
     }
   } catch {
     // Offline: keep serving the cached shell.
@@ -172,6 +196,15 @@ async function evictStaleShell() {
   await assets.put(STALE_RELOAD_MARKER, new Response(String(Date.now())));
 
   await Promise.all(keys.map((key) => shell.delete(key)));
+  // Drop the superseded build's hashed chunks so asset caches don't grow
+  // across deploys; the reloaded page refetches the new build's assets.
+  const assetKeys = await assets.keys();
+  await Promise.all(
+    assetKeys
+      .filter((key) => new URL(key.url).pathname.startsWith("/_app/immutable/"))
+      .map((key) => assets.delete(key)),
+  );
+
   const clients = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
   await Promise.all(clients.map((client) => client.navigate(client.url).catch(() => undefined)));
 }
