@@ -78,6 +78,18 @@ describe("app state machine", () => {
     expect(actor.getSnapshot().context.listVersion).toBe(0);
   });
 
+  it("refreshes list and stacks when APP_READY arrives after hydration", () => {
+    const actor = createActor(appMachine, { input: {} }).start();
+    const before = actor.getSnapshot().context;
+
+    actor.send({ type: "APP_READY" });
+
+    const after = actor.getSnapshot().context;
+    expect(after.isReady).toBe(true);
+    expect(after.listVersion).toBe(before.listVersion + 1);
+    expect(after.stackBarVersion).toBe(before.stackBarVersion + 1);
+  });
+
   it("adopts the whole view on VIEW_RESTORED", () => {
     const actor = createActor(appMachine, { input: {} }).start();
 
