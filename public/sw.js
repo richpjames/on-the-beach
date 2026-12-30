@@ -143,15 +143,30 @@ function offlineResponse() {
 async function revalidateShell(request) {
   try {
     const response = await fetch(request);
-    // A login redirect (opaqueredirect) or auth failure means a cached
-    // document belongs to a session that has ended: drop it rather than
-    // serving the previous account's page on the next launch.
-    if (response.type === "opaqueredirect" || response.status === 401 || response.status === 403) {
+    // A login redirect (opaqueredirect), auth failure, or a page that no
+    // longer exists means the cached document is stale/invalid: drop it
+    // rather than serving the previous account's page (or a deleted release)
+    // on the next launch.
+    if (
+      response.type === "opaqueredirect" ||
+      response.status === 401 ||
+      response.status === 403 ||
+      response.status === 404 ||
+      response.status === 410
+    ) {
       const cache = await caches.open(SHELL_CACHE);
-      await cache.delete(request);
+      if (response.status === 401 || response.status === 403) {
+        // Every cached shell may hold the ended session's data: drop them all
+        // and reload the live page once (cooldown-guarded).
+        const keys = await cache.keys();
+        await Promise.all(keys.map((key) => cache.delete(key)));
+        if (await claimReloadSlot()) await reloadWindows();
+      } else {
+        await cache.delete(request);
+      }
       return;
     }
-    if (response.ok && isHtml(response)) {
+    if (response.ok && isHtml(response) && !response.redirected) {
       const html = await response.clone().text();
       // Warm the new build's chunks before swapping the shell: if the worker
       // is killed mid-warm or an asset can't be fetched, keep the previous
@@ -210,17 +225,51 @@ async function handleNavigation(event) {
     return offlineResponse();
   }
 
-  if (response.ok && isHtml(response)) {
-    // Write the copy in the background (the waitUntil promise keeps the
-    // worker alive); awaiting the cache write here would buffer the whole
-    // document before it starts streaming to the WebView.
-    void putInCache(SHELL_CACHE, request, response)
+  if (response.ok && isHtml(response) && !response.redirected) {
+    // Warm the build's chunks before storing the shell (as revalidation
+    // does), streaming the document to the WebView meanwhile via a clone. A
+    // shell cached without its assets can't boot on an offline launch.
+    const copy = response.clone();
+    void (async () => {
+      const html = await copy.text();
+      const warmed = await warmShellAssets(html, response.headers.get("link") ?? "");
+      if (!warmed) return;
+      await putInCache(
+        SHELL_CACHE,
+        request,
+        new Response(html, {
+          status: response.status,
+          statusText: response.statusText,
+          headers: response.headers,
+        }),
+      );
+    })()
       .catch(() => undefined)
       .finally(release);
   } else {
     release();
   }
   return response;
+}
+
+/** Cooldown-guarded permission slip for reloading windows; shared across the
+ *  asset cache so a persistent failure can never reload-loop the app. */
+async function claimReloadSlot() {
+  const assets = await caches.open(ASSET_CACHE);
+  const marker = await assets.match(STALE_RELOAD_MARKER);
+  if (marker) {
+    const lastReload = Number(await marker.text());
+    if (Number.isFinite(lastReload) && Date.now() - lastReload < STALE_RELOAD_COOLDOWN_MS) {
+      return false;
+    }
+  }
+  await assets.put(STALE_RELOAD_MARKER, new Response(String(Date.now())));
+  return true;
+}
+
+async function reloadWindows() {
+  const clients = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+  await Promise.all(clients.map((client) => client.navigate(client.url).catch(() => undefined)));
 }
 
 /** A hashed asset from a pre-deploy shell is gone after a deploy: clear the
@@ -230,20 +279,12 @@ async function evictStaleShell() {
   const shell = await caches.open(SHELL_CACHE);
   const keys = await shell.keys();
   if (keys.length === 0) return;
-
-  const assets = await caches.open(ASSET_CACHE);
-  const marker = await assets.match(STALE_RELOAD_MARKER);
-  if (marker) {
-    const lastReload = Number(await marker.text());
-    if (Number.isFinite(lastReload) && Date.now() - lastReload < STALE_RELOAD_COOLDOWN_MS) {
-      return;
-    }
-  }
-  await assets.put(STALE_RELOAD_MARKER, new Response(String(Date.now())));
+  if (!(await claimReloadSlot())) return;
 
   await Promise.all(keys.map((key) => shell.delete(key)));
   // Drop the superseded build's hashed chunks so asset caches don't grow
   // across deploys; the reloaded page refetches the new build's assets.
+  const assets = await caches.open(ASSET_CACHE);
   const assetKeys = await assets.keys();
   await Promise.all(
     assetKeys
@@ -251,8 +292,7 @@ async function evictStaleShell() {
       .map((key) => assets.delete(key)),
   );
 
-  const clients = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-  await Promise.all(clients.map((client) => client.navigate(client.url).catch(() => undefined)));
+  await reloadWindows();
 }
 
 async function cacheFirst(request, event) {
