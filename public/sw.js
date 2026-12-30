@@ -69,9 +69,14 @@ async function putInCache(cacheName, request, response) {
   );
   if (cacheName === SHELL_CACHE) {
     const keys = await cache.keys();
-    const excess = keys.length - MAX_SHELL_ENTRIES;
-    for (let i = 0; i < excess; i += 1) {
-      await cache.delete(keys[i]);
+    const homeHref = new URL("/", self.location.origin).href;
+    let excess = keys.length - MAX_SHELL_ENTRIES;
+    for (const key of keys) {
+      if (excess <= 0) break;
+      // Never evict the entry point: the offline page sends users there.
+      if (key.url === homeHref) continue;
+      await cache.delete(key);
+      excess -= 1;
     }
   }
   return true;
