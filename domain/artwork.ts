@@ -30,7 +30,7 @@ export function thumbnailArtworkUrl(url: string, size = 300): string {
     const code =
       size <= 150 ? "7" : size <= 300 ? "4" : size <= 350 ? "2" : size <= 700 ? "5" : "10";
     return url.replace(
-      /(\/img\/[^/]+_)(\d+)(\.\w+)(?=$|\?)/,
+      /(\/img\/[^/]+_)(\d+)(\.\w+)(?=$|[?#])/,
       (_match, prefix: string, _current: string, ext: string) => `${prefix}${code}${ext}`,
     );
   }
@@ -42,14 +42,14 @@ export function thumbnailArtworkUrl(url: string, size = 300): string {
   if (host === "i.ytimg.com" || host === "img.youtube.com") {
     if (size > 320) return url;
     return url.replace(
-      /\/(default|mqdefault|hqdefault|sddefault|maxresdefault)\.(jpe?g|webp)$/i,
+      /\/(default|mqdefault|hqdefault|sddefault|maxresdefault)\.(jpe?g|webp)(?=[?#]|$)/i,
       "/mqdefault.$2",
     );
   }
 
   // Wikimedia Commons thumbnails: .../thumb/x/xx/File.jpg/1200px-File.jpg.
   if (host === "upload.wikimedia.org") {
-    return url.replace(/\/(\d+)px-([^/]+)$/, (match, width: string, file: string) =>
+    return url.replace(/\/(\d+)px-([^/?#]+)(?=[?#]|$)/, (match, width: string, file: string) =>
       Number(width) > size ? `/${size}px-${file}` : match,
     );
   }

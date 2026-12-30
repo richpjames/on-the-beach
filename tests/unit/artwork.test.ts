@@ -39,6 +39,10 @@ describe("thumbnailArtworkUrl", () => {
     expect(thumbnailArtworkUrl("https://i.ytimg.com/vi/dQw4w9WgXcQ/maxresdefault.jpg", 600)).toBe(
       "https://i.ytimg.com/vi/dQw4w9WgXcQ/maxresdefault.jpg",
     );
+    // Query strings / fragments don't defeat the rewrite.
+    expect(thumbnailArtworkUrl("https://i.ytimg.com/vi/dQw4w9WgXcQ/maxresdefault.jpg?v=2")).toBe(
+      "https://i.ytimg.com/vi/dQw4w9WgXcQ/mqdefault.jpg?v=2",
+    );
   });
 
   test("downsizes Wikimedia thumbnail URLs but leaves small ones alone", () => {
