@@ -1,14 +1,17 @@
 /**
  * Register the app-shell service worker (`public/sw.js`) once the page has
- * loaded. Skipped outside production builds and under automation
- * (`navigator.webdriver`, which Playwright sets) so tests stay deterministic
- * and a dev server never serves cached HTML.
+ * loaded. Only enabled inside the Capacitor native shell — the single-user
+ * target this cache is for — so the open web and dev servers never serve
+ * cached per-user HTML (and automated browsers, which set `navigator.webdriver`,
+ * stay deterministic).
  */
 export function registerServiceWorker(): void {
   if (typeof window === "undefined" || typeof navigator === "undefined") return;
   if (!import.meta.env.PROD) return;
   if (!("serviceWorker" in navigator)) return;
   if (navigator.webdriver) return;
+  const capacitor = (window as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor;
+  if (!capacitor?.isNativePlatform?.()) return;
 
   const register = (): void => {
     navigator.serviceWorker.register("/sw.js").catch((error: unknown) => {

@@ -88,7 +88,7 @@ function isCacheableAsset(url) {
 }
 
 const ASSET_PATH_PATTERN =
-  /\/_app\/immutable\/[A-Za-z0-9/._-]+\.(?:js|css)|\/fonts\/[A-Za-z0-9/._-]+\.woff2/g;
+  /\/_app\/immutable\/[A-Za-z0-9/._-]+\.(?:js|css|woff2?|ttf|otf|png|jpe?g|gif|svg|webp|avif)|\/fonts\/[A-Za-z0-9/._-]+\.woff2/g;
 
 /** Fetch and cache the assets a newly cached HTML document references, so that
  *  launching the new shell offline (after a deploy) doesn't miss its chunks.
