@@ -80,14 +80,25 @@ describe("app state machine", () => {
 
   it("refreshes list and stacks when APP_READY arrives after hydration", () => {
     const actor = createActor(appMachine, { input: {} }).start();
-    const before = actor.getSnapshot().context;
 
     actor.send({ type: "APP_READY" });
 
     const after = actor.getSnapshot().context;
     expect(after.isReady).toBe(true);
-    expect(after.listVersion).toBe(before.listVersion + 1);
-    expect(after.stackBarVersion).toBe(before.stackBarVersion + 1);
+    expect(after.listVersion).toBe(1);
+    expect(after.stackBarVersion).toBe(1);
+  });
+
+  it("does not bump an already-pending refresh when APP_READY arrives", () => {
+    const actor = createActor(appMachine, {
+      input: { needsListRefresh: true },
+    }).start();
+
+    actor.send({ type: "APP_READY" });
+
+    const after = actor.getSnapshot().context;
+    expect(after.listVersion).toBe(1);
+    expect(after.stackBarVersion).toBe(1);
   });
 
   it("adopts the whole view on VIEW_RESTORED", () => {

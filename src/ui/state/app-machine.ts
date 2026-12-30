@@ -84,9 +84,11 @@ export const appMachine = createMachine({
         // Refresh list and stacks once after hydration. A service-worker-cached
         // shell (public/sw.js) can be a launch behind, and without this a
         // default-view library of <= SSR_ITEM_LIMIT releases would never catch
-        // up with changes made while the app was closed.
-        listVersion: context.listVersion + 1,
-        stackBarVersion: context.stackBarVersion + 1,
+        // up with changes made while the app was closed. Raise to at least 1
+        // rather than increment so a refresh already flagged by
+        // needsListRefresh (listVersion 1) isn't started twice.
+        listVersion: Math.max(context.listVersion, 1),
+        stackBarVersion: Math.max(context.stackBarVersion, 1),
       })),
     },
     FILTER_SELECTED: {

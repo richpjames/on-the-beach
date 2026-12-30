@@ -137,8 +137,11 @@ async function revalidateShell(request) {
     const response = await fetch(request);
     if (response.ok && isHtml(response)) {
       const html = await response.clone().text();
-      await putInCache(SHELL_CACHE, request, response);
+      // Warm the new build's chunks before swapping the shell: if the worker
+      // is killed mid-warm (app closed), the cached shell must still be one
+      // whose assets are all present, or an offline launch cannot boot.
       await warmShellAssets(html, response.headers.get("link") ?? "");
+      await putInCache(SHELL_CACHE, request, response);
     }
   } catch {
     // Offline: keep serving the cached shell.
