@@ -10,10 +10,11 @@ function isNativeShell(): boolean {
 }
 
 /**
- * Hide the native splash screen once the page has painted. The shell is
- * configured with `launchAutoHide: false` (capacitor.config.ts), so the
- * splash stays up over the initial network load instead of flashing a black
- * WKWebView. A no-op on the plain web.
+ * Hide the native splash screen once the page has painted. The shell shows
+ * the splash over the initial network load (capacitor.config.ts:
+ * `launchShowDuration: 8000` with a bounded auto-hide fallback) instead of
+ * flashing a black WKWebView; this hides it as soon as the app has mounted.
+ * A no-op on the plain web.
  */
 export async function hideNativeSplash(): Promise<void> {
   if (!isNativeShell()) return;
