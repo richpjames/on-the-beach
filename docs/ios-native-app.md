@@ -140,16 +140,19 @@ iOS share sheet ──► ShareExtension compose form ──┬─► POST /api/
 Because the shell loads the live site over the network on every cold launch,
 startup care is mostly about keeping that first render light:
 
-- **Self-hosted fonts.** VT323 and Share Tech Mono (latin woff2, in
+- **Self-hosted fonts.** VT323 and Share Tech Mono (woff2 subsets in
   `public/fonts/`) are declared via `@font-face` in `src/styles/main.css` and
-  preloaded from `src/app.html`, instead of a render-blocking third-party
-  stylesheet.
+  the latin subset is preloaded from `src/app.html`, instead of a
+  render-blocking third-party stylesheet. VT323's latin-ext and vietnamese
+  subsets load on demand via `unicode-range`.
 - **Capped SSR list.** `/` and `/s/:id/:name` render only the first
   `SSR_ITEM_LIMIT` (60) cards into the HTML. On every mount `APP_READY` bumps the
   list and stack versions so `MainPage` refetches the full list from
   `/api/music-items` after hydration — that keeps the document and hydration
   payload small regardless of library size and lets a cached shell catch up
-  with changes made while the app was closed.
+  with changes made while the app was closed. If that refresh fails while the
+  payload was capped (e.g. offline launch of a cached shell), the list shows a
+  "showing the first 60 releases" notice with a Retry button.
 - **Cached app shell.** `public/sw.js` caches the last-seen HTML and the
   immutable `/_app/immutable/` assets, serving the previous shell instantly and
   refreshing it in the background. WKWebView only runs service workers for

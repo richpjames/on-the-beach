@@ -46,6 +46,8 @@
       items: MusicItemFull[];
       stacks: StackWithCount[];
       stackId: number | null;
+      /** The server capped the SSR item list; the full list arrives on mount. */
+      itemsTruncated?: boolean;
       /** From the root layout — the star scale the pages paint with. */
       rating: RatingSettings;
     };
@@ -73,6 +75,10 @@
   // svelte-ignore state_referenced_locally
   const needsListRefresh =
     initialStackId !== data.stackId || !isDefaultListViewState(initialView, initialStackId);
+
+  // True when the document carried only the capped SSR list and the on-mount
+  // refresh hasn't succeeded yet (e.g. an offline launch of a cached shell).
+  let listPartial = $state(false);
   // The view the address bar describes, in the same shape `listHref` builds, so
   // it can key the view cache below.
   // svelte-ignore state_referenced_locally
@@ -216,9 +222,14 @@
       const result = await api.listMusicItems(filters, { signal: controller.signal });
       items = result.items;
       itemsHref = href;
+      listPartial = false;
     } catch (error) {
-      // A superseded fetch aborting is expected; real failures surface as before.
-      if (!controller.signal.aborted) throw error;
+      // A superseded fetch aborting is expected. A real failure keeps the
+      // current items on screen; when the SSR payload was capped that list is
+      // incomplete, so flag it for the retry notice.
+      if (controller.signal.aborted) return;
+      listPartial = Boolean(data.itemsTruncated);
+      console.error("Failed to refresh list:", error);
     }
   }
 
@@ -619,6 +630,15 @@
     starCount={data.rating.starCount}
     onPickRandom={pickRandom}
   />
+
+  {#if listPartial}
+    <div class="list-partial" role="status">
+      <span>Showing the first {items.length} releases — couldn't load the rest.</span>
+      <button type="button" class="btn list-partial__retry" onclick={() => void refreshList()}>
+        Retry
+      </button>
+    </div>
+  {/if}
 
   <MusicList
     {items}
