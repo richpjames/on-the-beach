@@ -65,7 +65,16 @@ CAMERA_USAGE_DESCRIPTION =
 # `limitsNavigationsToAppBoundDomains` flag is set in capacitor.config.ts.
 # Honours the same OTB_APP_URL override so a staging build keeps working.
 APP_URL = ENV.fetch("OTB_APP_URL", "https://onthebeach.ricojam.es")
-APP_HOST = URI.parse(APP_URL).host || "onthebeach.ricojam.es"
+begin
+  APP_HOST = URI.parse(APP_URL).host
+rescue URI::InvalidURIError
+  APP_HOST = nil
+end
+if APP_HOST.nil? || APP_HOST.empty?
+  warn "add-listen-shortcut: OTB_APP_URL must be an absolute URL with a host " \
+       "(got #{APP_URL.inspect}); WKAppBoundDomains must match server.url"
+  exit 1
+end
 
 def die(message)
   warn "add-listen-shortcut: #{message}"

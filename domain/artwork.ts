@@ -32,9 +32,12 @@ export function thumbnailArtworkUrl(url: string, size = 300): string {
     );
   }
 
-  // YouTube thumbnails: /vi/<id>/maxresdefault.jpg (1280 wide) etc.
+  // YouTube thumbnails: /vi/<id>/maxresdefault.jpg (1280 wide) etc. Only the
+  // small buckets are rewritten: hqdefault/sddefault bake 4:3 letterbox bars
+  // into 16:9 videos, so larger sizes keep the original variant.
   if (host === "i.ytimg.com" || host === "img.youtube.com") {
-    const variant = size <= 120 ? "default" : size <= 320 ? "mqdefault" : "hqdefault";
+    if (size > 320) return url;
+    const variant = size <= 120 ? "default" : "mqdefault";
     return url.replace(
       /\/(default|mqdefault|hqdefault|sddefault|maxresdefault)\.(jpe?g|webp)$/i,
       `/${variant}.$2`,

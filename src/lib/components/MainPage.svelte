@@ -76,9 +76,6 @@
   const needsListRefresh =
     initialStackId !== data.stackId || !isDefaultListViewState(initialView, initialStackId);
 
-  // True when the document carried only the capped SSR list and the on-mount
-  // refresh hasn't succeeded yet (e.g. an offline launch of a cached shell).
-  let listPartial = $state(false);
   // The view the address bar describes, in the same shape `listHref` builds, so
   // it can key the view cache below.
   // svelte-ignore state_referenced_locally
@@ -112,6 +109,12 @@
 
   // svelte-ignore state_referenced_locally
   let items = $state(rememberedItems ?? data.items);
+  // True while the items on screen are the capped SSR payload (cleared by the
+  // first successful refresh), so a failed refresh only shows the partial-list
+  // notice when the displayed list really is incomplete.
+  // svelte-ignore state_referenced_locally
+  let itemsCapped = $state(Boolean(data.itemsTruncated) && !rememberedItems);
+  let listPartial = $state(false);
   let childStacks = $state<Array<{ id: number; name: string; item_count: number }>>([]);
 
   let suggestions = $state<ItemSuggestion[]>([]);
@@ -222,13 +225,14 @@
       const result = await api.listMusicItems(filters, { signal: controller.signal });
       items = result.items;
       itemsHref = href;
+      itemsCapped = false;
       listPartial = false;
     } catch (error) {
       // A superseded fetch aborting is expected. A real failure keeps the
-      // current items on screen; when the SSR payload was capped that list is
-      // incomplete, so flag it for the retry notice.
+      // current items on screen; when those items are still the capped SSR
+      // payload the list is incomplete, so flag it for the retry notice.
       if (controller.signal.aborted) return;
-      listPartial = Boolean(data.itemsTruncated);
+      listPartial = itemsCapped;
       console.error("Failed to refresh list:", error);
     }
   }
