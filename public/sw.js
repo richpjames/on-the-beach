@@ -88,24 +88,28 @@ const ASSET_PATH_PATTERN =
   /\/_app\/immutable\/[A-Za-z0-9/._-]+\.(?:js|css)|\/fonts\/[A-Za-z0-9/._-]+\.woff2/g;
 
 /** Fetch and cache the assets a newly cached HTML document references, so that
- *  launching the new shell offline (after a deploy) doesn't miss its chunks. */
+ *  launching the new shell offline (after a deploy) doesn't miss its chunks.
+ *  Returns true only when every referenced asset is present in the cache. */
 async function warmShellAssets(html, linkHeader) {
   const paths = new Set();
   for (const match of `${html} ${linkHeader}`.matchAll(ASSET_PATH_PATTERN)) {
     paths.add(match[0]);
   }
-  await Promise.all(
+  const results = await Promise.all(
     [...paths].map(async (path) => {
       const url = new URL(path, self.location.origin).href;
       try {
-        if (await caches.match(url)) return;
+        if (await caches.match(url)) return true;
         const response = await fetch(url);
-        if (response.ok) await putInCache(ASSET_CACHE, url, response);
+        if (!response.ok) return false;
+        await putInCache(ASSET_CACHE, url, response);
+        return true;
       } catch {
-        // Best-effort: the page itself will still fetch what it needs online.
+        return false;
       }
     }),
   );
+  return results.every(Boolean);
 }
 
 const OFFLINE_HTML = `<!doctype html>
@@ -150,10 +154,12 @@ async function revalidateShell(request) {
     if (response.ok && isHtml(response)) {
       const html = await response.clone().text();
       // Warm the new build's chunks before swapping the shell: if the worker
-      // is killed mid-warm (app closed), the cached shell must still be one
-      // whose assets are all present, or an offline launch cannot boot.
-      await warmShellAssets(html, response.headers.get("link") ?? "");
-      await putInCache(SHELL_CACHE, request, response);
+      // is killed mid-warm or an asset can't be fetched, keep the previous
+      // shell rather than caching one whose assets are missing.
+      const warmed = await warmShellAssets(html, response.headers.get("link") ?? "");
+      if (warmed) {
+        await putInCache(SHELL_CACHE, request, response);
+      }
     }
   } catch {
     // Offline: keep serving the cached shell.
@@ -191,7 +197,11 @@ async function handleNavigation(event) {
 
   let response;
   try {
-    response = await fetch(request);
+    // Navigation requests arrive with redirect: "manual", which turns a 3xx
+    // into an opaqueredirect the browser won't follow when returned from
+    // respondWith. Follow redirects explicitly so logins/canonical redirects
+    // reach their destination.
+    response = await fetch(request, { redirect: "follow" });
   } catch {
     release();
     // Offline and this exact page was never cached: serve a small offline page
