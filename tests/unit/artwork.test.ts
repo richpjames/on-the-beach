@@ -18,9 +18,16 @@ describe("thumbnailArtworkUrl", () => {
     );
   });
 
-  test("rewrites Bandcamp _10 artwork to the 300px _5 variant", () => {
+  test("rewrites Bandcamp _10 artwork to the right variant for the size bucket", () => {
+    // Bandcamp codes are not ordered by size: _4=300px, _5=700px, _7=150px.
     expect(thumbnailArtworkUrl("https://f4.bcbits.com/img/a998877_10.jpg")).toBe(
+      "https://f4.bcbits.com/img/a998877_4.jpg",
+    );
+    expect(thumbnailArtworkUrl("https://f4.bcbits.com/img/a998877_10.jpg", 600)).toBe(
       "https://f4.bcbits.com/img/a998877_5.jpg",
+    );
+    expect(thumbnailArtworkUrl("https://f4.bcbits.com/img/a998877_10.jpg", 120)).toBe(
+      "https://f4.bcbits.com/img/a998877_7.jpg",
     );
   });
 

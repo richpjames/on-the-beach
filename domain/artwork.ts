@@ -23,9 +23,12 @@ export function thumbnailArtworkUrl(url: string, size = 300): string {
     return url.replace(/\/\d+x\d+(bb|sr)\./i, `/${size}x${size}$1.`);
   }
 
-  // Bandcamp: .../img/a1234567890_10.jpg — size codes 2≈100, 5=300, 7=700, 10=1200.
+  // Bandcamp: .../img/a1234567890_10.jpg — the CDN's size codes are not ordered
+  // by resolution (verified against the community size table): _7=150px,
+  // _9=210px, _4=300px, _2=350px, _5=700px, _10=1200px.
   if (host === "bcbits.com" || host.endsWith(".bcbits.com")) {
-    const code = size <= 120 ? "2" : size <= 350 ? "5" : size <= 700 ? "7" : "10";
+    const code =
+      size <= 150 ? "7" : size <= 300 ? "4" : size <= 350 ? "2" : size <= 700 ? "5" : "10";
     return url.replace(
       /(\/img\/[^/]+_)(\d+)(\.\w+)(?=$|\?)/,
       (_match, prefix: string, _current: string, ext: string) => `${prefix}${code}${ext}`,
