@@ -2,7 +2,7 @@
 # Shared setup for the local native-app build scripts (build-mac.sh, build-ios.sh).
 #
 # Both scripts do the same first half — make the Share Extension key + web
-# placeholder available, sidestep the system-Ruby CocoaPods failure, and
+# placeholder available, pick a writable Ruby for the xcodeproj gem, and
 # regenerate the (gitignored, generated) ios/ project from scratch — then differ
 # only in how they build, install, and launch. That common half lives here so it
 # can't drift between the two.
@@ -50,16 +50,14 @@ native_preflight() {
 }
 
 # --- Regenerate the iOS project -----------------------------------------------
-# Regeneration is cheap here (the Podfile has only two *local* pods, so
-# `pod install` does no network work), so we always regenerate rather than try to
-# detect a stale project — it can never drift and costs seconds.
+# Regeneration is cheap with Capacitor 9's SwiftPM template (no `pod install`),
+# so we always regenerate rather than try to detect a stale project — it can
+# never drift and costs seconds.
 native_regenerate() {
-  # `cap add` runs a CocoaPods "checkBundler" pre-flight that, under macOS's
-  # read-only system Ruby (/usr/bin/ruby 2.6), tries to gem-install bundler into a
-  # read-only dir and aborts with Gem::FilePermissionError (see the troubleshooting
-  # section of docs/ios-native-app.md). Put a writable Homebrew Ruby ahead of the
-  # system one on PATH so gem/bundle/pod — and the xcodeproj gem that
-  # add-share-extension.rb needs — all resolve to a writable toolchain.
+  # The injection scripts need the xcodeproj gem. macOS's system Ruby
+  # (/usr/bin/ruby) is the read-only 2.6 and can't install gems, so put a
+  # writable Homebrew Ruby ahead of the system one on PATH so `ruby scripts/...`
+  # resolves to a toolchain that has (or can install) xcodeproj.
   if [[ "$(command -v ruby)" == "/usr/bin/ruby" ]]; then
     local brew_ruby
     brew_ruby="$(brew --prefix ruby 2>/dev/null)/bin"

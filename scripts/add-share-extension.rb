@@ -19,10 +19,8 @@
 #
 # Usage:  ruby scripts/add-share-extension.rb
 #
-# Requires the `xcodeproj` gem (`gem install xcodeproj`). CocoaPods depends on
-# xcodeproj, so any machine set up to build this project already has a copy —
-# but under its own Ruby; installing it into the active Ruby is the reliable
-# path (see docs and .github/workflows/ios-build.yml).
+# Requires the `xcodeproj` gem (`gem install xcodeproj`) in the Ruby that runs
+# this script (see docs and .github/workflows/ios-build.yml).
 
 require "xcodeproj"
 
@@ -44,12 +42,12 @@ APP_TARGET_NAME = "App"
 # name (see the CFBundleName patch near the end of this script).
 APP_DISPLAY_NAME = "On The Beach"
 # Deployment target for the whole app. This is a single-user app that runs the
-# current iOS, so we target the latest (26.0) rather than carrying an older
+# current iOS, so we target the latest (27.0) rather than carrying an older
 # floor — which also comfortably clears the iOS 14 `UTType` API that
 # ShareViewController.swift relies on. Applied below to the extension, the App
-# target, the project, and the Pods targets (overriding Capacitor's generated
-# 13.0 default) so the whole app shares one floor instead of a 13/26 split.
-DEPLOYMENT_TARGET = "26.0"
+# target, the project, and the CapApp-SPM Swift package (overriding Capacitor's
+# generated 16.0 floor) so the whole app shares one floor.
+DEPLOYMENT_TARGET = "27.0"
 
 def die(message)
   warn "add-share-extension: #{message}"
@@ -186,7 +184,7 @@ embed_file.settings = { "ATTRIBUTES" => ["RemoveHeadersOnCopy"] }
 # so flip it here to keep `cap add` + this script fully reproducible — otherwise
 # Catalyst is a hand-click in Xcode that any regenerate of `ios/` silently wipes.
 # Also raise the App target's deployment target to match the extension (Capacitor
-# generates it at 13.0), so the whole app shares one iOS floor.
+# generates it at 16.0), so the whole app shares one iOS floor.
 app_target.build_configurations.each do |config|
   config.build_settings["SUPPORTS_MACCATALYST"] = "YES"
   config.build_settings["IPHONEOS_DEPLOYMENT_TARGET"] = DEPLOYMENT_TARGET
@@ -200,26 +198,22 @@ end
 
 project.save
 
-# --- Raise the Pods targets to the same floor --------------------------------
-# `cap add` runs `pod install` against Capacitor's template Podfile
-# (`platform :ios, '13.0'`), which bakes IPHONEOS_DEPLOYMENT_TARGET = 13.0 into
-# every target of the generated Pods project. For a Catalyst build Xcode
-# derives MACOSX_DEPLOYMENT_TARGET from that iOS floor — iOS 13 maps to macOS
-# 10.15 — and Xcode 27 rejects Catalyst deployment targets below macOS 12, so
-# the build dies in Pods-App/Capacitor/CapacitorCordova (an older Xcode, like
-# CI's, still accepts 10.15 — which is why CI stays green while local builds
-# fail). Raise the Pods targets to the app's floor so the whole workspace
-# shares one deployment target.
-pods_project_path = File.join(REPO_ROOT, "ios", "App", "Pods", "Pods.xcodeproj")
-if File.exist?(pods_project_path)
-  pods_project = Xcodeproj::Project.open(pods_project_path)
-  pods_project.targets.each do |target|
-    target.build_configurations.each do |config|
-      config.build_settings["IPHONEOS_DEPLOYMENT_TARGET"] = DEPLOYMENT_TARGET
-    end
+# --- Raise the CapApp-SPM package floor to match ----------------------------
+# Capacitor's SwiftUI/SPM template generates `CapApp-SPM/Package.swift` with
+# `platforms: [.iOS(.v16)]` and `cap add` derives that from the project before
+# this script raises the targets. Bring the manifest up to the same floor so
+# SwiftPM doesn't warn that the app's target exceeds its package's minimum.
+spm_manifest = File.join(REPO_ROOT, "ios", "App", "CapApp-SPM", "Package.swift")
+if File.exist?(spm_manifest)
+  content = File.read(spm_manifest)
+  major = DEPLOYMENT_TARGET.split(".").first
+  # Use the string form: the template's tools-version (5.9) predates the
+  # symbolic `.v27` constant in PackageDescription.
+  updated = content.gsub(/\.iOS\(\s*(?:\.v\d+|"[\d.]+")\s*\)/, ".iOS(\"#{major}.0\")")
+  if updated != content
+    File.write(spm_manifest, updated)
+    puts "add-share-extension: raised CapApp-SPM deployment target to iOS #{DEPLOYMENT_TARGET}"
   end
-  pods_project.save
-  puts "add-share-extension: raised Pods targets' deployment target to iOS #{DEPLOYMENT_TARGET}"
 end
 
 # --- App display name (Dock / app switcher / macOS Sharing pane) -------------

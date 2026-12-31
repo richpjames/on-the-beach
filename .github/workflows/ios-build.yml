@@ -53,18 +53,17 @@ jobs:
         uses: oven-sh/setup-bun@v2
 
       - name: Setup Ruby
-        # A modern Ruby with a writable gem dir. Without it, Capacitor's pod
-        # pre-flight (`checkBundler`) runs against the read-only system Ruby and
-        # aborts with Gem::FilePermissionError (see docs troubleshooting).
+        # A modern Ruby with a writable gem dir for the xcodeproj gem that
+        # scripts/add-*.rb use to inject the extension targets.
         uses: ruby/setup-ruby@v1
         with:
           ruby-version: "3.3"
 
-      - name: Install CocoaPods + xcodeproj
-        # cocoapods for `cap add`'s `pod install`; xcodeproj for the target
-        # injection script. Installing into the setup-ruby gem home keeps `pod`
-        # and the script on the same Ruby.
-        run: gem install cocoapods xcodeproj --no-document
+      - name: Install xcodeproj
+        # The target-injection scripts patch the generated Xcode project with
+        # the xcodeproj gem. Capacitor 9 uses SwiftPM (CapApp-SPM), not
+        # CocoaPods, so there is no `pod` to install.
+        run: gem install xcodeproj --no-document
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
@@ -150,7 +149,7 @@ jobs:
         # for a simulator build.
         run: |
           xcodebuild \
-            -workspace ios/App/App.xcworkspace \
+            -project ios/App/App.xcodeproj \
             -scheme App \
             -sdk iphonesimulator \
             -destination 'generic/platform=iOS Simulator' \
@@ -161,9 +160,8 @@ jobs:
       - name: Build App + Share Extension (Mac Catalyst)
         # The extension reaches the macOS share menu only if both it and the app
         # build for Mac Catalyst; the script enables it on both targets. Catalyst
-        # exercises a distinct code path (notably the Pods' own Catalyst support,
-        # a documented failure mode), so it's worth its own build. Reuses the
-        # already-generated project + Pods, so it's mostly incremental compile.
+        # exercises a distinct code path, so it's worth its own build. Reuses the
+        # already-generated project, so it's mostly incremental compile.
         #
         # Use a *generic* Catalyst destination, not "My Mac". This is a
         # compile-only check: a generic destination never resolves to a concrete
@@ -175,7 +173,7 @@ jobs:
         # only if you later want CI to *run*, not just build, the Catalyst app.
         run: |
           xcodebuild \
-            -workspace ios/App/App.xcworkspace \
+            -project ios/App/App.xcodeproj \
             -scheme App \
             -destination 'generic/platform=macOS,variant=Mac Catalyst' \
             -configuration Debug \
