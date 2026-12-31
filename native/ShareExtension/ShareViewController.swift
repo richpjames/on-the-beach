@@ -1847,7 +1847,12 @@ private final class ListPickerViewController: UIViewController,
     }
 
     private var statusRow: StatusRow? {
-        guard query.isEmpty, names.isEmpty else { return nil }
+        guard query.isEmpty else { return nil }
+        // A failed fetch keeps its Retry row even after the user has created a
+        // local list — otherwise the server's existing lists could never be
+        // fetched for the rest of the share.
+        if case .failed = state { return .failed }
+        guard names.isEmpty else { return nil }
         switch state {
         case .loading: return .loading
         case .failed: return .failed
@@ -1877,6 +1882,16 @@ private final class ListPickerViewController: UIViewController,
     func applyStacks(state: StacksLoadState, names: [String]) {
         self.state = state
         self.names = names
+        // A list created locally while the fetch was in flight may differ only
+        // in case from the server's spelling. Point the selection at the
+        // canonical row so the checkmark reflects it and the payload can't
+        // carry both spellings.
+        let reconciled = selected.map { chosen in
+            names.first { $0.caseInsensitiveCompare(chosen) == .orderedSame } ?? chosen
+        }
+        let selectionChanged = reconciled != selected
+        self.selected = reconciled
+        if selectionChanged { onSelectionChanged?(reconciled) }
         tableView.reloadData()
     }
 
@@ -2060,7 +2075,7 @@ private final class ListPickerViewController: UIViewController,
 
     func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         guard section == 0 else { return 1 }
-        return statusRow == nil ? visibleNames.count : 1
+        return visibleNames.count + (statusRow == nil ? 0 : 1)
     }
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
@@ -2084,7 +2099,7 @@ private final class ListPickerViewController: UIViewController,
             return cell
         }
 
-        if let status = statusRow {
+        if let status = statusRow, indexPath.row == 0 {
             switch status {
             case .loading:
                 cell.textLabel?.text = "Loading lists…"
@@ -2100,7 +2115,7 @@ private final class ListPickerViewController: UIViewController,
             return cell
         }
 
-        let name = visibleNames[indexPath.row]
+        let name = visibleNames[indexPath.row - (statusRow == nil ? 0 : 1)]
         cell.textLabel?.text = name
         cell.textLabel?.textColor = OTBTheme.playlistText
         cell.accessoryType = selected.contains(name) ? .checkmark : .none
@@ -2120,7 +2135,7 @@ private final class ListPickerViewController: UIViewController,
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
 
-        if indexPath.section == 0, let status = statusRow {
+        if indexPath.section == 0, let status = statusRow, indexPath.row == 0 {
             if case .failed = status { onRetry?() }
             return
         }
@@ -2134,7 +2149,8 @@ private final class ListPickerViewController: UIViewController,
             return
         }
 
-        toggle(visibleNames[indexPath.row])
+        let row = indexPath.row - (statusRow == nil ? 0 : 1)
+        toggle(visibleNames[row])
         tableView.reloadRows(at: [indexPath], with: .none)
     }
 
