@@ -8,16 +8,18 @@ name: PR-Agent review
 # configured in .pr_agent.toml.
 on:
   pull_request:
-    # No `synchronize`: pushing to the branch must not trigger a review pass.
-    # Re-review after fixes is an explicit `/review` comment, so one review
-    # sees the whole diff instead of each push surfacing a new finding.
-    types: [opened, reopened, ready_for_review]
+    # `synchronize` is kept only so the required `pr_agent` status check is
+    # reported for every new head commit; a push does not run a review pass
+    # (the PR-Agent step is skipped on synchronize). Re-review after fixes is
+    # an explicit `/review` comment, so one review sees the whole diff instead
+    # of each push surfacing a new finding.
+    types: [opened, reopened, ready_for_review, synchronize]
   issue_comment:
     types: [created]
 
-# Reopening or marking ready supersedes an in-flight review; a manual
-# `/review` command is never cancelled by another comment on the same pull
-# request.
+# A pull_request event supersedes an in-flight pull_request run (including the
+# synchronize check refresh); a manual `/review` command is never cancelled by
+# another comment on the same pull request.
 concurrency:
   group: pr-agent-${{ github.event.pull_request.number || github.event.issue.number }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -41,9 +43,18 @@ jobs:
       (github.event_name != 'issue_comment' ||
       contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association)) }}
     steps:
+      # The repository ruleset requires a `pr_agent` check on every commit.
+      # Pushes only refresh that check; they never run a review pass
+      # (handle_push_trigger = false in .pr_agent.toml). Ask for a re-review
+      # with a `/review` comment once a batch of fixes is pushed.
+      - name: Skip review on push
+        if: github.event_name == 'pull_request' && github.event.action == 'synchronize'
+        run: echo "Push only refreshes the required pr_agent status check; no review runs."
+
       # Until the ZAI_API_KEY repository secret exists, stay green and say why.
       - name: Check the API key is configured
         id: gate
+        if: github.event_name != 'pull_request' || github.event.action != 'synchronize'
         env:
           ZAI_API_KEY: ${{ secrets.ZAI_API_KEY }}
         run: |
