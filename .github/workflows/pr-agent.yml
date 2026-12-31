@@ -8,11 +8,14 @@ name: PR-Agent review
 # configured in .pr_agent.toml.
 on:
   pull_request:
-    types: [opened, reopened, ready_for_review, synchronize]
+    # No `synchronize`: pushing to the branch must not trigger a review pass.
+    # Re-review after fixes is an explicit `/review` comment, so one review
+    # sees the whole diff instead of each push surfacing a new finding.
+    types: [opened, reopened, ready_for_review]
   issue_comment:
     types: [created]
 
-# A new push supersedes the review of the previous head; a manual command is
+# A new review request supersedes an in-flight one; a manual command is
 # never cancelled by an unrelated comment landing on the same pull request.
 concurrency:
   group: pr-agent-${{ github.event.pull_request.number || github.event.issue.number }}

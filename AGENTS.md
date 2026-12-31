@@ -32,12 +32,13 @@ Any CI flake is dealt with aggressively: reproduce it, find the root cause, fix 
 
 ### The agent review
 
-The `PR-Agent review` workflow (Qodo PR-Agent, self-hosted, on qwen4-max-preview through the Qwen Token Plan endpoint) reviews every pull request: a "PR Reviewer Guide" comment it keeps updated on each push with inline findings on the diff. It only comments — it never edits the branch.
+The `PR-Agent review` workflow (Qodo PR-Agent, self-hosted, on qwen4-max-preview through the Qwen Token Plan endpoint) reviews a pull request when it is opened/reopened or marked ready, and whenever a `/review` comment asks for it. It does not review on every push — the review is a checkpoint, not a hook. It only comments — it never edits the branch.
 
 How to interact with it:
 
-- Read the guide comment and inline findings. Fix real findings by hand and push the fix in the same PR.
-- Reply in each finding's thread saying what you changed, or why you won't change it; resolve the thread once addressed.
+- Read the guide comment and inline findings. Fix real findings by hand in one batch: address every open finding before pushing, and fix the class of problem (sweep the same file/area for the same failure mode), not just the flagged line.
+- Then push the batch and, once CI is green, ask for one review with a `/review` comment.
+- Reply in each finding's thread saying what you changed, or why you won't change it; resolve the thread once addressed. Declined findings you explain this way are passed back to the reviewer as dismissed, so it won't raise them again.
 - Treat findings as advisory: verify each against the repo conventions and the code before changing anything. Never blindly apply its suggestions or one-click accept committable suggestions.
 
 ### Hexagonal architecture
