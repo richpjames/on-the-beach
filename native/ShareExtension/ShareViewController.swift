@@ -829,6 +829,16 @@ final class ShareViewController: UIViewController {
                     !serverNames.contains { $0.caseInsensitiveCompare(name) == .orderedSame }
                 }
                 self.stackNames = serverNames + localOnly
+                // Point the stored selection at the canonical rows even when
+                // the picker isn't on screen, so it can't later carry both
+                // spellings of a locally created list.
+                let reconciledSelection = self.selectedListNames.map { chosen in
+                    self.stackNames.first { $0.caseInsensitiveCompare(chosen) == .orderedSame } ?? chosen
+                }
+                if reconciledSelection != self.selectedListNames {
+                    self.selectedListNames = reconciledSelection
+                    self.compose.setListNames(reconciledSelection)
+                }
                 self.setStacksState(.loaded)
             }
         }.resume()
