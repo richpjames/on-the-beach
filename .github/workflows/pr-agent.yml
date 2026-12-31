@@ -15,8 +15,9 @@ on:
   issue_comment:
     types: [created]
 
-# A new review request supersedes an in-flight one; a manual command is
-# never cancelled by an unrelated comment landing on the same pull request.
+# Reopening or marking ready supersedes an in-flight review; a manual
+# `/review` command is never cancelled by another comment on the same pull
+# request.
 concurrency:
   group: pr-agent-${{ github.event.pull_request.number || github.event.issue.number }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
