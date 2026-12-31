@@ -84,14 +84,28 @@ else
   ok "ruby installed — the build resolves it via \`brew --prefix ruby\`, no linking needed"
 fi
 
-if [[ -x "$brew_ruby" ]]; then
-  if "$brew_ruby" -e 'require "xcodeproj"' >/dev/null 2>&1; then
-    ok "xcodeproj gem present"
+# Install xcodeproj into the Ruby the build scripts will actually run: a
+# non-system Ruby already on PATH (rbenv/asdf), otherwise the Homebrew keg that
+# native_regenerate prepends ahead of /usr/bin/ruby.
+target_ruby="$(command -v ruby || true)"
+if [[ -z "$target_ruby" || "$target_ruby" == "/usr/bin/ruby" ]]; then
+  target_ruby="$brew_ruby"
+fi
+if [[ -x "$target_ruby" ]]; then
+  if "$target_ruby" -e 'require "xcodeproj"' >/dev/null 2>&1; then
+    ok "xcodeproj gem present ($target_ruby)"
   else
-    log "Installing xcodeproj gem"
-    "$brew_ruby" -S gem install xcodeproj --no-document
+    log "Installing xcodeproj gem into $target_ruby"
+    # Use the gem beside this ruby: `-S gem` searches PATH and can pick another
+    # Ruby's gem wrapper (the Homebrew Ruby is deliberately not linked).
+    "${target_ruby%/*}/gem" install xcodeproj --no-document
+    "$target_ruby" -e 'require "xcodeproj"' >/dev/null
     ok "xcodeproj gem installed"
   fi
+else
+  fail "No writable Ruby found for the xcodeproj gem ($target_ruby)."
+  echo "    Install Ruby (brew install ruby) and the xcodeproj gem, then rerun." >&2
+  BLOCKERS+=("Install a writable Ruby with the xcodeproj gem")
 fi
 
 # --- Xcode --------------------------------------------------------------------

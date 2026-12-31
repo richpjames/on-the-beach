@@ -174,12 +174,16 @@ final class OTBLaunchActions {
     private func bridgeViewController() -> CAPBridgeViewController? {
         // SwiftUI owns the window (there is no AppDelegate.window); the bridge
         // lives as a child of the key window's SwiftUI hosting controller.
-        let sceneWindows = UIApplication.shared.connectedScenes
+        let scenes = UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
-            .flatMap { $0.windows }
-        // At cold launch no window is key yet — fall back to the first window
-        // so a queued launch action still reaches the bridge.
-        let sceneRoot = (sceneWindows.first { $0.isKeyWindow } ?? sceneWindows.first)?
+        let sceneWindows = scenes.flatMap { $0.windows }
+        // At cold launch no window is key yet — fall back to the foreground
+        // scene's first window (connectedScenes is an unordered Set) so a
+        // queued launch action still reaches the bridge.
+        let fallbackWindow = scenes.first { $0.activationState == .foregroundActive }?
+            .windows.first
+            ?? scenes.first?.windows.first
+        let sceneRoot = (sceneWindows.first { $0.isKeyWindow } ?? fallbackWindow)?
             .rootViewController
         return bridgeViewController(in: sceneRoot)
     }
