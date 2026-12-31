@@ -333,7 +333,7 @@ address bar by the list's URL sync, so a reload doesn't fire it twice.
 
 ## Prerequisites (mac only)
 
-- macOS with **Xcode** (27 or newer) and command line tools.
+- macOS with **Xcode** and command line tools and command line tools.
 - **Ruby** with the `xcodeproj` gem (`gem install xcodeproj`) for the target
   injection scripts.
 - An **Apple Developer account** for signing (a free personal team works for
@@ -402,9 +402,9 @@ Notes on what the script encodes, in case you ever do it manually instead:
 
 - The provided `Info.plist` has no `NSExtensionMainStoryboard` key (it uses
   `NSExtensionPrincipalClass`), so no storyboard is needed.
-- The **iOS Deployment Target is 27.0** for the whole app. Capacitor generates
+- The **iOS Deployment Target is 26.0** for the whole app. Capacitor generates
   the App target and `CapApp-SPM` package at 16.0; the script raises the App
-  target, the project, the extension, and the package manifest to 27.0 so
+  target, the project, the extension, and the package manifest to 26.0 so
   there's one floor across the app (this is a single-user app that runs the
   current iOS). It also comfortably clears the iOS 14 `UTType` API that
   `ShareViewController.swift` uses.
@@ -456,7 +456,7 @@ separate macOS code to write or keep in sync.
 `scripts/add-share-extension.rb` already enables Mac Catalyst
 (`SUPPORTS_MACCATALYST`) on **both** the App and ShareExtension targets — the
 extension only reaches the macOS share menu if both build for Catalyst. Xcode
-derives the macOS deployment target from the iOS floor (27.0) automatically, so
+derives the macOS deployment target from the iOS floor (26.0) automatically, so
 there's nothing to toggle in the IDE. That leaves only:
 
 1. **Signing & Capabilities** for each target: pick the same team you used for

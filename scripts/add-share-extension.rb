@@ -42,12 +42,12 @@ APP_TARGET_NAME = "App"
 # name (see the CFBundleName patch near the end of this script).
 APP_DISPLAY_NAME = "On The Beach"
 # Deployment target for the whole app. This is a single-user app that runs the
-# current iOS, so we target the latest (27.0) rather than carrying an older
-# floor — which also comfortably clears the iOS 14 `UTType` API that
+# current iOS, so we target the latest available SDK (26.0) rather than carrying
+# an older floor — which also comfortably clears the iOS 14 `UTType` API that
 # ShareViewController.swift relies on. Applied below to the extension, the App
 # target, the project, and the CapApp-SPM Swift package (overriding Capacitor's
 # generated 16.0 floor) so the whole app shares one floor.
-DEPLOYMENT_TARGET = "27.0"
+DEPLOYMENT_TARGET = "26.0"
 
 def die(message)
   warn "add-share-extension: #{message}"
