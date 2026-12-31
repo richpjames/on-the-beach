@@ -204,18 +204,20 @@ project.save
 # this script raises the targets. Bring the manifest up to the same floor so
 # SwiftPM doesn't warn that the app's target exceeds its package's minimum.
 spm_manifest = File.join(REPO_ROOT, "ios", "App", "CapApp-SPM", "Package.swift")
-if File.exist?(spm_manifest)
-  content = File.read(spm_manifest)
-  # Use the string form: the template's tools-version (5.9) predates the
-  # symbolic `.v26` constant in PackageDescription.
-  updated = content.gsub(/\.iOS\(\s*(?:\.v\d+|"[\d.]+")\s*\)/, ".iOS(\"#{DEPLOYMENT_TARGET}\")")
-  if updated != content
-    File.write(spm_manifest, updated)
-    puts "add-share-extension: raised CapApp-SPM deployment target to iOS #{DEPLOYMENT_TARGET}"
-  elsif !content.include?(".iOS(\"#{DEPLOYMENT_TARGET}\")")
-    die("no .iOS(...) platform entry matched in #{spm_manifest}; " \
-        "CapApp-SPM would keep a lower floor than #{DEPLOYMENT_TARGET}")
-  end
+unless File.exist?(spm_manifest)
+  die("missing #{spm_manifest}; Capacitor 9's CapApp-SPM package is required " \
+      "to raise the deployment target to #{DEPLOYMENT_TARGET}")
+end
+content = File.read(spm_manifest)
+# Use the string form: the template's tools-version (5.9) predates the
+# symbolic `.v26` constant in PackageDescription.
+updated = content.gsub(/\.iOS\(\s*(?:\.v\d+|"[\d.]+")\s*\)/, ".iOS(\"#{DEPLOYMENT_TARGET}\")")
+if updated != content
+  File.write(spm_manifest, updated)
+  puts "add-share-extension: raised CapApp-SPM deployment target to iOS #{DEPLOYMENT_TARGET}"
+elsif !content.include?(".iOS(\"#{DEPLOYMENT_TARGET}\")")
+  die("no .iOS(...) platform entry matched in #{spm_manifest}; " \
+      "CapApp-SPM would keep a lower floor than #{DEPLOYMENT_TARGET}")
 end
 
 # --- App display name (Dock / app switcher / macOS Sharing pane) -------------

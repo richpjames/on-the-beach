@@ -173,19 +173,26 @@ final class OTBLaunchActions {
 
     private func bridgeViewController() -> CAPBridgeViewController? {
         // SwiftUI owns the window (there is no AppDelegate.window); the bridge
-        // lives as a child of the key window's SwiftUI hosting controller.
+        // lives as a child of a visible window's SwiftUI hosting controller.
+        // connectedScenes is an unordered Set and at cold launch no window is
+        // key yet, so order by activation state and try each window's
+        // hierarchy until one yields the bridge.
         let scenes = UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
-        let sceneWindows = scenes.flatMap { $0.windows }
-        // At cold launch no window is key yet — fall back to the foreground
-        // scene's first window (connectedScenes is an unordered Set) so a
-        // queued launch action still reaches the bridge.
-        let fallbackWindow = scenes.first { $0.activationState == .foregroundActive }?
-            .windows.first
-            ?? scenes.first?.windows.first
-        let sceneRoot = (sceneWindows.first { $0.isKeyWindow } ?? fallbackWindow)?
-            .rootViewController
-        return bridgeViewController(in: sceneRoot)
+        let orderedScenes =
+            scenes.filter { $0.activationState == .foregroundActive }
+            + scenes.filter { $0.activationState == .foregroundInactive }
+            + scenes.filter {
+                $0.activationState != .foregroundActive && $0.activationState != .foregroundInactive
+            }
+        let windows = orderedScenes.flatMap { $0.windows }
+        let orderedWindows =
+            windows.filter { $0.isKeyWindow }
+            + windows.filter { !$0.isKeyWindow && !$0.isHidden && $0.rootViewController != nil }
+        for window in orderedWindows {
+            if let found = bridgeViewController(in: window.rootViewController) { return found }
+        }
+        return nil
     }
 
     private func bridgeViewController(in controller: UIViewController?) -> CAPBridgeViewController? {
