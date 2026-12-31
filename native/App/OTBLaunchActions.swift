@@ -172,10 +172,8 @@ final class OTBLaunchActions {
     }
 
     private func bridgeViewController() -> CAPBridgeViewController? {
-        let delegateRoot = (UIApplication.shared.delegate as? AppDelegate)?
-            .window?.rootViewController
-        if let found = bridgeViewController(in: delegateRoot) { return found }
-
+        // SwiftUI owns the window (there is no AppDelegate.window); the bridge
+        // lives as a child of the key window's SwiftUI hosting controller.
         let sceneRoot = UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
             .flatMap { $0.windows }

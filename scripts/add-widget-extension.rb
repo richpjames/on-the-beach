@@ -49,8 +49,8 @@ APP_TARGET_NAME = "App"
 EMBED_PHASE_NAME = "Embed Widget Extension"
 # Keep in step with add-share-extension.rb's DEPLOYMENT_TARGET. WidgetKit needs
 # iOS 14+, and the SwiftUI `.containerBackground(for: .widget)` this widget uses
-# needs iOS 17+; the app's 27.0 floor clears both comfortably.
-DEPLOYMENT_TARGET = "27.0"
+# needs iOS 17+; the app's 26.0 floor clears both comfortably.
+DEPLOYMENT_TARGET = "26.0"
 
 def die(message)
   warn "add-widget-extension: #{message}"
