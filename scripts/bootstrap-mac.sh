@@ -98,9 +98,14 @@ if [[ -x "$target_ruby" ]]; then
     log "Installing xcodeproj gem into $target_ruby"
     # Use the gem beside this ruby: `-S gem` searches PATH and can pick another
     # Ruby's gem wrapper (the Homebrew Ruby is deliberately not linked).
-    "${target_ruby%/*}/gem" install xcodeproj --no-document
-    "$target_ruby" -e 'require "xcodeproj"' >/dev/null
-    ok "xcodeproj gem installed"
+    if "${target_ruby%/*}/gem" install xcodeproj --no-document &&
+      "$target_ruby" -e 'require "xcodeproj"' >/dev/null 2>&1; then
+      ok "xcodeproj gem installed"
+    else
+      fail "Could not install the xcodeproj gem into $target_ruby"
+      echo "    Run: ${target_ruby%/*}/gem install xcodeproj --no-document" >&2
+      BLOCKERS+=("Install the xcodeproj gem into $target_ruby")
+    fi
   fi
 else
   fail "No writable Ruby found for the xcodeproj gem ($target_ruby)."
