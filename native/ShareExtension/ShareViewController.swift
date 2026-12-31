@@ -3,6 +3,16 @@ import UniformTypeIdentifiers
 import MobileCoreServices
 import ImageIO
 
+/// Lifecycle of the share sheet's `GET /api/ingest/stacks` fetch. Explicit so
+/// the picker can tell "still loading" and "couldn't load" apart from a
+/// genuinely empty account — an empty list of rows must only mean the server
+/// said there are no lists.
+private enum StacksLoadState {
+    case loading
+    case loaded
+    case failed
+}
+
 /// Native share-sheet entry point for On The Beach.
 ///
 /// When the user taps "On The Beach" in the share sheet, iOS/macOS instantiates
@@ -137,7 +147,9 @@ final class ShareViewController: UIViewController {
         "Couldn't read that photo — try sharing it from Photos instead."
 
     private var sharedContent: SharedContent?
+    private var stacksState: StacksLoadState = .loading
     private var stackNames: [String] = []
+    private var stacksFetchInFlight = false
     private var selectedListNames: [String] = []
 
     /// Formats a chosen schedule as a locale-independent `yyyy-MM-dd` string —
@@ -230,7 +242,11 @@ final class ShareViewController: UIViewController {
     // MARK: - List picker
 
     private func pushListPicker() {
-        let picker = ListPickerViewController(stacks: stackNames, selected: selectedListNames)
+        let picker = ListPickerViewController(
+            state: stacksState,
+            stacks: stackNames,
+            selected: selectedListNames
+        )
         // The picker is multi-select and pushed (no Done button), so it reports
         // the full selection on every toggle — the user commits by tapping back.
         picker.onSelectionChanged = { [weak self] names in
@@ -242,6 +258,7 @@ final class ShareViewController: UIViewController {
             }
             self.compose.setListNames(names)
         }
+        picker.onRetry = { [weak self] in self?.fetchStacks() }
         // Picking a list is usually the last thing the user does, so the picker
         // carries its own Add button: post from here rather than making them
         // walk back to the compose form just to tap the same button.
@@ -776,20 +793,54 @@ final class ShareViewController: UIViewController {
     // MARK: - Loading lists for the picker
 
     private func fetchStacks() {
-        guard let endpoint = URL(string: baseURL + "/api/ingest/stacks"), !apiKey.isEmpty else {
+        guard !stacksFetchInFlight else { return }
+        setStacksState(.loading)
+
+        guard !apiKey.isEmpty,
+              let endpoint = URL(string: baseURL + "/api/ingest/stacks") else {
+            setStacksState(.failed)
             return
         }
         var request = URLRequest(url: endpoint)
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         request.timeoutInterval = 15
+        stacksFetchInFlight = true
 
-        URLSession.shared.dataTask(with: request) { [weak self] data, _, _ in
-            guard let self, let data,
-                  let payload = try? JSONDecoder().decode(StacksResponse.self, from: data) else {
-                return
+        URLSession.shared.dataTask(with: request) { [weak self] data, response, _ in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.stacksFetchInFlight = false
+
+                if let http = response as? HTTPURLResponse,
+                   !(200..<300).contains(http.statusCode) {
+                    self.setStacksState(.failed)
+                    return
+                }
+                guard let data,
+                      let payload = try? JSONDecoder().decode(StacksResponse.self, from: data) else {
+                    self.setStacksState(.failed)
+                    return
+                }
+
+                // Keep any lists the user created from the picker while the
+                // request was in flight — the server list predates them.
+                let serverNames = payload.stacks.map(\.name)
+                let localOnly = self.stackNames.filter { name in
+                    !serverNames.contains { $0.caseInsensitiveCompare(name) == .orderedSame }
+                }
+                self.stackNames = serverNames + localOnly
+                self.setStacksState(.loaded)
             }
-            DispatchQueue.main.async { self.stackNames = payload.stacks.map(\.name) }
         }.resume()
+    }
+
+    /// Move the list fetch to `state` and bring the picker along if it is
+    /// already on screen. The picker never renders from an empty array alone:
+    /// it receives the fetch lifecycle too, so loading/failure can't look like
+    /// an empty account.
+    private func setStacksState(_ state: StacksLoadState) {
+        stacksState = state
+        listPicker?.applyStacks(state: state, names: stackNames)
     }
 
     // MARK: - Reading what the shared page already says
@@ -1747,6 +1798,8 @@ private final class ListPickerViewController: UIViewController,
     UITableViewDataSource, UITableViewDelegate, UITextFieldDelegate {
     var onSelectionChanged: (([String]) -> Void)?
     var onAdd: (() -> Void)?
+    /// Called when the user taps the failed-to-load row.
+    var onRetry: (() -> Void)?
 
     /// Mirrors the compose form's Add gate — there's nothing to post until the
     /// shared link or image has been extracted.
@@ -1754,6 +1807,7 @@ private final class ListPickerViewController: UIViewController,
         didSet { addButton.isEnabled = canAdd && !isPosting }
     }
 
+    private var state: StacksLoadState
     private var names: [String]
     // Selection order is preserved so the compose row and payload stay stable.
     private var selected: [String]
@@ -1782,12 +1836,32 @@ private final class ListPickerViewController: UIViewController,
         return query
     }
 
+    /// What section 0 shows when there are no existing rows to list: a single
+    /// status row that says whether the lists are still loading, couldn't be
+    /// fetched, or truly don't exist yet. Only when the field is empty — while
+    /// typing, the "New list" row is all the user needs.
+    private enum StatusRow {
+        case loading
+        case failed
+        case empty
+    }
+
+    private var statusRow: StatusRow? {
+        guard query.isEmpty, names.isEmpty else { return nil }
+        switch state {
+        case .loading: return .loading
+        case .failed: return .failed
+        case .loaded: return .empty
+        }
+    }
+
     private lazy var addButton = OTBTheme.addBarButton(target: self, action: #selector(didTapAdd))
     private let postingIndicator = PostingIndicator()
     private lazy var postingItem = UIBarButtonItem(customView: postingIndicator)
     private var isPosting = false
 
-    init(stacks: [String], selected: [String]) {
+    init(state: StacksLoadState, stacks: [String], selected: [String]) {
+        self.state = state
         self.names = stacks
         self.selected = selected
         super.init(nibName: nil, bundle: nil)
@@ -1796,6 +1870,14 @@ private final class ListPickerViewController: UIViewController,
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    /// Adopt the container's latest fetch state and list names — called when
+    /// the request that was in flight as the picker opened (or a retry) lands.
+    func applyStacks(state: StacksLoadState, names: [String]) {
+        self.state = state
+        self.names = names
+        tableView.reloadData()
     }
 
     override func viewDidLoad() {
@@ -1977,7 +2059,8 @@ private final class ListPickerViewController: UIViewController,
     func numberOfSections(in tableView: UITableView) -> Int { 2 }
 
     func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        section == 0 ? visibleNames.count : 1
+        guard section == 0 else { return 1 }
+        return statusRow == nil ? visibleNames.count : 1
     }
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
@@ -2001,6 +2084,22 @@ private final class ListPickerViewController: UIViewController,
             return cell
         }
 
+        if let status = statusRow {
+            switch status {
+            case .loading:
+                cell.textLabel?.text = "Loading lists…"
+                cell.textLabel?.textColor = OTBTheme.playlistText
+            case .failed:
+                cell.textLabel?.text = "Couldn't load lists — tap to retry"
+                cell.textLabel?.textColor = OTBTheme.accent
+            case .empty:
+                cell.textLabel?.text = "No lists yet"
+                cell.textLabel?.textColor = OTBTheme.playlistText
+            }
+            cell.accessoryType = .none
+            return cell
+        }
+
         let name = visibleNames[indexPath.row]
         cell.textLabel?.text = name
         cell.textLabel?.textColor = OTBTheme.playlistText
@@ -2020,6 +2119,11 @@ private final class ListPickerViewController: UIViewController,
 
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
+
+        if indexPath.section == 0, let status = statusRow {
+            if case .failed = status { onRetry?() }
+            return
+        }
 
         if indexPath.section == 1 {
             if let typed = newListNameFromQuery {

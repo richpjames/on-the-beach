@@ -62,7 +62,12 @@ for free by building the same targets with **Mac Catalyst** (see [Enable macOS
   collection doesn't have to be scrolled. When the search matches nothing, the "New
   list…" row reads `New list “<what you typed>”` and creates it in one tap. The field sits
   between the title bar and the rows rather than scrolling with them, so it's reachable
-  from anywhere in a long list.
+  from anywhere in a long list. The picker tracks the stacks fetch's lifecycle
+  (`loading` / `loaded` / `failed`) instead of rendering whatever snapshot
+  happened to be fetched when it opened: opening it before the request lands
+  shows "Loading lists…" and updates when the answer arrives, a failed fetch
+  offers a Retry row, and "No lists yet" only appears when the server really
+  returned an empty list.
 - The list picker carries **its own Add button** in the top right, doing exactly what
   the compose form's does. Picking a list is usually the last decision, so this saves
   a trip back to the first screen just to post. Whichever Add you tap, the same note,
