@@ -206,14 +206,13 @@ project.save
 spm_manifest = File.join(REPO_ROOT, "ios", "App", "CapApp-SPM", "Package.swift")
 if File.exist?(spm_manifest)
   content = File.read(spm_manifest)
-  major = DEPLOYMENT_TARGET.split(".").first
   # Use the string form: the template's tools-version (5.9) predates the
-  # symbolic `.v27` constant in PackageDescription.
-  updated = content.gsub(/\.iOS\(\s*(?:\.v\d+|"[\d.]+")\s*\)/, ".iOS(\"#{major}.0\")")
+  # symbolic `.v26` constant in PackageDescription.
+  updated = content.gsub(/\.iOS\(\s*(?:\.v\d+|"[\d.]+")\s*\)/, ".iOS(\"#{DEPLOYMENT_TARGET}\")")
   if updated != content
     File.write(spm_manifest, updated)
     puts "add-share-extension: raised CapApp-SPM deployment target to iOS #{DEPLOYMENT_TARGET}"
-  elsif !content.include?(".iOS(\"#{major}.0\")")
+  elsif !content.include?(".iOS(\"#{DEPLOYMENT_TARGET}\")")
     die("no .iOS(...) platform entry matched in #{spm_manifest}; " \
         "CapApp-SPM would keep a lower floor than #{DEPLOYMENT_TARGET}")
   end
