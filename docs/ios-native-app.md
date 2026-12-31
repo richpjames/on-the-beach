@@ -333,7 +333,7 @@ address bar by the list's URL sync, so a reload doesn't fire it twice.
 
 ## Prerequisites (mac only)
 
-- macOS with **Xcode** and command line tools and command line tools.
+- macOS with **Xcode** and command line tools.
 - **Ruby** with the `xcodeproj` gem (`gem install xcodeproj`) for the target
   injection scripts.
 - An **Apple Developer account** for signing (a free personal team works for
