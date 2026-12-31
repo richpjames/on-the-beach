@@ -108,8 +108,10 @@ jobs:
         with:
           ruby-version: "3.3"
 
-      - name: Install CocoaPods + xcodeproj
-        run: gem install cocoapods xcodeproj --no-document
+      - name: Install xcodeproj
+        # Capacitor 9 uses SwiftPM, not CocoaPods — only the xcodeproj gem is
+        # needed for the target-injection scripts.
+        run: gem install xcodeproj --no-document
 
       - name: Cache derived data
         # native-build-common.sh keeps derived data at a fixed path precisely so

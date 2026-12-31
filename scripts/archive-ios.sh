@@ -144,7 +144,7 @@ if [[ -z "$IPA" ]]; then
 
   log "Archiving $APP_VERSION (build $BUILD_NUMBER) for distribution"
   xcodebuild archive \
-    -workspace ios/App/App.xcworkspace \
+    -project ios/App/App.xcodeproj \
     -scheme App \
     -configuration Release \
     -destination 'generic/platform=iOS' \

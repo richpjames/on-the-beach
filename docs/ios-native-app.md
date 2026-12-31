@@ -200,7 +200,7 @@ startup care is mostly about keeping that first render light:
 | `assets/logo.png`                 | hand-authored (the one brand master) | yes |
 | `scripts/generate-brand-assets.sh` | hand-authored  | yes        |
 | `public/favicon*`, `public/*-chrome-*`, `apple-touch-icon.png` | generated from `assets/logo.png` | yes |
-| `ios/App/` (Xcode project, Pods)  | `bun run cap:add` + the scripts | no (gitignored) |
+| `ios/App/` (Xcode project + CapApp-SPM package) | `bun run cap:add` + the scripts | no (gitignored) |
 
 The whole `ios/` directory is generated, not committed, so it's never stale
 relative to the Capacitor version. Regenerate it any time by removing `ios/` and
@@ -333,8 +333,9 @@ address bar by the list's URL sync, so a reload doesn't fire it twice.
 
 ## Prerequisites (mac only)
 
-- macOS with **Xcode** and command line tools.
-- **CocoaPods** (`sudo gem install cocoapods` or `brew install cocoapods`).
+- macOS with **Xcode** (27 or newer) and command line tools.
+- **Ruby** with the `xcodeproj` gem (`gem install xcodeproj`) for the target
+  injection scripts.
 - An **Apple Developer account** for signing (a free personal team works for
   installing on your own device; a paid account is needed for TestFlight/App
   Store).
@@ -352,13 +353,12 @@ ruby scripts/add-share-extension.rb   # inject the Share Extension target (§2)
 ruby scripts/add-widget-extension.rb  # inject the Widget target (after §2)
 ruby scripts/add-listen-shortcut.rb   # Listen deep link + quick action (after §2)
 bun run brand:assets # capybara app icon + splash into ios/ (needs ImageMagick)
-bun run cap:open     # cap open ios — opens ios/App/App.xcworkspace in Xcode
+bun run cap:open     # cap open ios — opens ios/App/App.xcodeproj in Xcode
 ```
 
 > `scripts/add-share-extension.rb` needs the `xcodeproj` gem
-> (`gem install xcodeproj`). CocoaPods depends on it, so it's already present on
-> a machine set up to build this project — but usually under CocoaPods' own Ruby;
-> installing it into the Ruby you'll run the script with is the reliable path.
+> (`gem install xcodeproj`). Install it into the Ruby you'll run the script
+> with — on macOS that's the Homebrew Ruby, not the read-only system Ruby.
 > The same script runs in CI (`.github/workflows/ios-build.yml`).
 
 > Use `bun run cap:add` / `bunx cap add ios`, **not** `npx cap add ios`. This
@@ -373,11 +373,11 @@ bun run cap:open     # cap open ios — opens ios/App/App.xcworkspace in Xcode
 > served, so `bun run build` output — or even a placeholder `build/client/`
 > containing a single `index.html` — satisfies it.
 
-> **Full Xcode is required, not just the Command Line Tools.** `cap sync` finishes
-> with an `xcodebuild … clean` step; with only the CLT installed it fails with
-> `tool 'xcodebuild' requires Xcode`. `pod install` itself works under the CLT, so
-> if you only need the pods you can run `cd ios/App && pod install` directly and
-> skip the failing clean step. Point `xcode-select` at real Xcode once installed:
+> **Full Xcode is required to build, not just the Command Line Tools.**
+> Capacitor 9 uses SwiftPM (the generated `ios/App/CapApp-SPM/Package.swift`
+> resolves the local `@capacitor/ios` and plugin packages), so `cap add`/`cap
+> sync` no longer run CocoaPods. Building still needs full Xcode — point
+> `xcode-select` at it once installed:
 > `sudo xcode-select -s /Applications/Xcode.app/Contents/Developer`.
 
 ### 2. Add the Share Extension target
@@ -402,11 +402,12 @@ Notes on what the script encodes, in case you ever do it manually instead:
 
 - The provided `Info.plist` has no `NSExtensionMainStoryboard` key (it uses
   `NSExtensionPrincipalClass`), so no storyboard is needed.
-- The **iOS Deployment Target is 26.0** for the whole app. Capacitor generates
-  the App target at 13.0; the script raises the App target, the project, and the
-  extension to 26.0 so there's one floor across the app (this is a single-user
-  app that runs the current iOS). It also comfortably clears the iOS 14 `UTType`
-  API that `ShareViewController.swift` uses.
+- The **iOS Deployment Target is 27.0** for the whole app. Capacitor generates
+  the App target and `CapApp-SPM` package at 16.0; the script raises the App
+  target, the project, the extension, and the package manifest to 27.0 so
+  there's one floor across the app (this is a single-user app that runs the
+  current iOS). It also comfortably clears the iOS 14 `UTType` API that
+  `ShareViewController.swift` uses.
 - **Mac Catalyst** is enabled on both the App and extension targets (the
   extension only reaches the macOS share menu if both build for Catalyst).
 
@@ -455,7 +456,7 @@ separate macOS code to write or keep in sync.
 `scripts/add-share-extension.rb` already enables Mac Catalyst
 (`SUPPORTS_MACCATALYST`) on **both** the App and ShareExtension targets — the
 extension only reaches the macOS share menu if both build for Catalyst. Xcode
-derives the macOS deployment target from the iOS floor (26.0) automatically, so
+derives the macOS deployment target from the iOS floor (27.0) automatically, so
 there's nothing to toggle in the IDE. That leaves only:
 
 1. **Signing & Capabilities** for each target: pick the same team you used for
@@ -676,19 +677,13 @@ consider rotating `INGEST_API_KEY`.
   A fully native AppKit share extension would be marginally more Mac-idiomatic at
   the cost of a second, duplicated codebase; that trade-off wasn't worth it for a
   single-user deployment.
-- **(macOS) Pods fail to build for Mac Catalyst** — set the **Pods** project's
-  *Supported Destinations* (or its macOS deployment target) to include Mac
-  Catalyst, then rebuild. Capacitor's WKWebView pod supports Catalyst; this only
-  bites if a pod's own deployment settings exclude the Mac destination.
-- **`Gem::FilePermissionError … /Library/Ruby/Gems/2.6.0` on `cap add`/`cap sync`**
-  — before installing pods, Capacitor's `checkBundler` runs `bundle` and, if it
-  returns a non-zero status (which the stock system Ruby's bundler does), tries
-  `gem install bundler` into the read-only system gem dir and aborts. This is
-  unrelated to Xcode and happens on a Mac with only the system Ruby. Fix it by
-  giving Ruby a writable gem location — the simplest is a Homebrew Ruby
-  (`brew install ruby` and put it ahead of `/usr/bin` on `PATH`) or a version
-  manager (rbenv/rvm). CocoaPods installed via `brew install cocoapods` provides
-  a working `pod`, so once the bundler check passes the actual install uses it
-  (there is no `Gemfile` in this repo, so Capacitor calls plain `pod`, not
-  `bundle exec pod`). As a one-off, you can also just run `cd ios/App && pod
-  install` directly, which skips the bundler pre-flight entirely.
+- **`Gem::FilePermissionError` / missing `xcodeproj` from the injection scripts**
+  — the `add-*.rb` scripts need the `xcodeproj` gem from a writable Ruby. On a
+  Mac with only the read-only system Ruby, install Homebrew Ruby
+  (`brew install ruby`), then `$(brew --prefix ruby)/bin/gem install xcodeproj`.
+  `scripts/bootstrap-mac.sh` does both for you.
+- **Xcode can't resolve `CapApp-SPM`** — the generated Swift package points at
+  `ios/App/CapApp-SPM/symlinks/capacitor-ios` and `node_modules/@capacitor/*`.
+  Run `bun install` first, then regenerate the project with `rm -rf ios && bun
+  run cap:add` so the symlinks and `Package.swift` are rewritten for this
+  checkout.

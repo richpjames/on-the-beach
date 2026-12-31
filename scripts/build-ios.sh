@@ -37,7 +37,7 @@ native_regenerate
 # --- Build (signed for the device) --------------------------------------------
 log "Building for device (signing with team $DEV_TEAM)"
 xcodebuild \
-  -workspace ios/App/App.xcworkspace \
+  -project ios/App/App.xcodeproj \
   -scheme App \
   -configuration Debug \
   -destination "id=$UDID" \

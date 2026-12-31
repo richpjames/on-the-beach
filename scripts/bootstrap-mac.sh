@@ -5,7 +5,7 @@
 #
 # `bun run mac` / `mac:install` can build, sign, and launch the Catalyst app
 # without ever opening Xcode — but only once the toolchain it shells out to is in
-# place. That toolchain (Xcode, Bun, CocoaPods, a writable Ruby, ImageMagick) and
+# place. That toolchain (Xcode, Bun, a writable Ruby with xcodeproj, ImageMagick) and
 # a signing identity are exactly the friction when you move to a *second* Mac.
 # This script installs and verifies all of it, so a new machine goes from a bare
 # checkout to a runnable share-sheet build in two commands:
@@ -54,7 +54,6 @@ ok "Homebrew present"
 # command -v is the truth for "is it usable", not `brew list` — a formula can be
 # installed but shadowed, and the build scripts call these by name on PATH.
 #   bun         — the project runtime / task runner
-#   cocoapods   — `pod install` during cap add (two local pods, no network)
 #   ruby        — a *writable* Ruby; native_regenerate refuses system Ruby 2.6
 #   imagemagick — `magick`, needed by brand:assets for the app icon + splash
 install_formula() {
@@ -69,7 +68,6 @@ install_formula() {
 }
 
 install_formula bun    oven-sh/bun/bun
-install_formula pod    cocoapods
 install_formula magick imagemagick
 
 # Ruby is special. The system Ruby at /usr/bin/ruby satisfies `command -v ruby`
@@ -84,6 +82,16 @@ else
   log "Installing ruby (system Ruby is read-only and rejected by the build)"
   brew install ruby
   ok "ruby installed — the build resolves it via \`brew --prefix ruby\`, no linking needed"
+fi
+
+if [[ -x "$brew_ruby" ]]; then
+  if "$brew_ruby" -e 'require "xcodeproj"' >/dev/null 2>&1; then
+    ok "xcodeproj gem present"
+  else
+    log "Installing xcodeproj gem"
+    "$brew_ruby" -S gem install xcodeproj --no-document
+    ok "xcodeproj gem installed"
+  fi
 fi
 
 # --- Xcode --------------------------------------------------------------------

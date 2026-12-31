@@ -48,7 +48,7 @@ native_regenerate
 # assets non-interactively.
 log "Building Mac Catalyst app (signing with team $DEV_TEAM)"
 xcodebuild \
-  -workspace ios/App/App.xcworkspace \
+  -project ios/App/App.xcodeproj \
   -scheme App \
   -configuration Debug \
   -destination 'platform=macOS,variant=Mac Catalyst' \
