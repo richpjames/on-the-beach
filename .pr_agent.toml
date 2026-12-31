@@ -16,15 +16,19 @@ ai_timeout = 600
 auto_review = true
 auto_improve = false
 auto_describe = false # pull request titles and bodies here are written by hand
+# Review once on open/ready, then only when asked for with a `/review`
+# comment. Pushing a fix must not trigger a fresh review pass: each automatic
+# round only sees the newly changed lines and reports them as new findings,
+# turning one review into a chain of single-finding pushes.
 pr_actions = ["opened", "reopened", "ready_for_review"]
-# New commits re-run the review and the suggestions incrementally; the
-# persistent comments are updated in place rather than duplicated.
-handle_push_trigger = true
-push_commands = ["/review", "/improve"]
+handle_push_trigger = false
+push_commands = []
 
 [pr_reviewer]
 extra_instructions = """
 Hold the change to the repo conventions in AGENTS.md: Bun not node, the hexagonal layer boundaries (domain/, ports/, app/, adapters/, server/, src/), and the retro design language with smaller screens kept usable. This is a solo project — a few real findings beat a full checklist, and a sound change gets a clean review, not invented findings.
+
+Report every finding in a single pass, ordered by severity; do not hold findings back for a later run. Only flag defects the diff itself demonstrates (a bug, regression, security issue, or convention violation). Do not raise speculative hardening or "what if" failure modes that are not reachable from the changed code, and do not present something that needs on-device or out-of-diff verification as a blocking change request — mention it as a short note instead. Do not repeat findings that were already resolved, and do not restate the same issue in different words.
 """
 require_score_review = false
 require_estimate_effort_to_review = false
@@ -32,7 +36,7 @@ require_ticket_analysis_review = false # no tickets are tracked for this repo
 require_security_review = true
 require_merge_recommendation = true # the plain verdict line: no_concerns_found / needs_review / changes_required
 inline_key_issues = true # findings as inline comments on the diff, not only in the table
-num_max_findings = 4
+num_max_findings = 10 # report all findings in one pass rather than 4 per push
 enable_help_text = false
 
 [pr_code_suggestions]
