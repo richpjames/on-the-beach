@@ -213,6 +213,9 @@ if File.exist?(spm_manifest)
   if updated != content
     File.write(spm_manifest, updated)
     puts "add-share-extension: raised CapApp-SPM deployment target to iOS #{DEPLOYMENT_TARGET}"
+  elsif !content.include?(".iOS(\"#{major}.0\")")
+    die("no .iOS(...) platform entry matched in #{spm_manifest}; " \
+        "CapApp-SPM would keep a lower floor than #{DEPLOYMENT_TARGET}")
   end
 end
 
